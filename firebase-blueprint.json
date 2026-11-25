@@ -1,0 +1,703 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Perfil privado do usuário autenticado via Google com vínculo às barbearias cadastradas via QR Code.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 20
+        },
+        "birthDate": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "instagram": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "preferredStyle": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "registeredUnitIds": {
+          "type": "array",
+          "description": "Lista limitada (máximo 20) de IDs de barbearias onde o cliente se cadastrou via QR Code."
+        },
+        "defaultUnitId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9-]{1,48}[a-z0-9]$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "name",
+        "phone",
+        "registeredUnitIds",
+        "defaultUnitId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Registro de administradores SaaS autorizados.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "BarbershopUnit": {
+      "title": "BarbershopUnit",
+      "description": "Unidade de barbearia multi-tenant contratante do SaaS HubBarber.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 50,
+          "pattern": "^[a-z0-9][a-z0-9-]{1,48}[a-z0-9]$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "city": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "address": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 24
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["Starter", "Pro", "Enterprise"]
+        },
+        "monthlyFee": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "suspended"]
+        },
+        "loyaltyTarget": {
+          "type": "integer"
+        },
+        "openHour": {
+          "type": "string",
+          "maxLength": 5,
+          "pattern": "^\\d{2}:\\d{2}$"
+        },
+        "closeHour": {
+          "type": "string",
+          "maxLength": 5,
+          "pattern": "^\\d{2}:\\d{2}$"
+        },
+        "slotIntervalMinutes": {
+          "type": "integer"
+        },
+        "heroImage": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "ownerEmail": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "city",
+        "address",
+        "phone",
+        "plan",
+        "monthlyFee",
+        "status",
+        "loyaltyTarget",
+        "openHour",
+        "closeHour",
+        "slotIntervalMinutes",
+        "heroImage",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ServiceItem": {
+      "title": "ServiceItem",
+      "description": "Serviço oferecido no catálogo da barbearia.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "unitId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 50
+        },
+        "unitOwnerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Cabelo", "Barba", "Combo", "Tratamento"]
+        },
+        "price": {
+          "type": "number"
+        },
+        "durationMinutes": {
+          "type": "integer"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "unitId",
+        "name",
+        "category",
+        "price",
+        "durationMinutes",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BarberProfile": {
+      "title": "BarberProfile",
+      "description": "Profissional barbeiro da equipe da unidade.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "unitId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 50
+        },
+        "unitOwnerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "specialty": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "commissionRate": {
+          "type": "number"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "unitId",
+        "name",
+        "specialty",
+        "avatarUrl",
+        "commissionRate",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UnitPromotion": {
+      "title": "UnitPromotion",
+      "description": "Banner de aviso ou promoção exibido aos clientes da barbearia.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "unitId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 50
+        },
+        "unitOwnerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "message": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 240
+        },
+        "highlight": {
+          "type": "string",
+          "enum": ["Promoção", "Aviso", "Fidelidade", "Destaque"]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "unitId",
+        "title",
+        "message",
+        "highlight",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OccupiedSlot": {
+      "title": "OccupiedSlot",
+      "description": "Reserva de horário sem dados pessoais para consulta de disponibilidade em tempo real.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "unitId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 50
+        },
+        "barberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "time": {
+          "type": "string",
+          "maxLength": 5,
+          "pattern": "^\\d{2}:\\d{2}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["confirmed", "cancelled"]
+        },
+        "appointmentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "clientUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "unitOwnerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "unitId",
+        "barberId",
+        "date",
+        "time",
+        "status",
+        "appointmentId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Appointment": {
+      "title": "Appointment",
+      "description": "Agendamento completo do cliente na barbearia.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "unitId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 50
+        },
+        "unitOwnerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "clientUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "serviceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "serviceName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "servicePrice": {
+          "type": "number"
+        },
+        "durationMinutes": {
+          "type": "integer"
+        },
+        "barberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "barberName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "clientName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "clientPhone": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 20
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "time": {
+          "type": "string",
+          "maxLength": 5,
+          "pattern": "^\\d{2}:\\d{2}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["confirmed", "completed", "cancelled", "no_show"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "loyaltyAwarded": {
+          "type": "boolean"
+        },
+        "redeemedFreeCut": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "unitId",
+        "serviceId",
+        "serviceName",
+        "servicePrice",
+        "durationMinutes",
+        "barberId",
+        "barberName",
+        "clientName",
+        "clientPhone",
+        "date",
+        "time",
+        "status",
+        "notes",
+        "loyaltyAwarded",
+        "redeemedFreeCut",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LoyaltyRecord": {
+      "title": "LoyaltyRecord",
+      "description": "Cartão fidelidade e metadados do cliente em uma unidade.",
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "unitId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 50
+        },
+        "unitOwnerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "clientUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "clientPhone": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 20
+        },
+        "clientName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "clientEmail": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "clientBirthDate": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "clientInstagram": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "clientPreferredStyle": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "points": {
+          "type": "integer"
+        },
+        "totalCompletedCuts": {
+          "type": "integer"
+        },
+        "freeCutsRedeemed": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "key",
+        "unitId",
+        "clientPhone",
+        "clientName",
+        "points",
+        "totalCompletedCuts",
+        "freeCutsRedeemed",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UnitAccess": {
+      "title": "UnitAccess",
+      "description": "Autorização privada de proprietário de barbearia definida exclusivamente pelo Super Admin.",
+      "type": "object",
+      "properties": {
+        "unitId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 50,
+          "pattern": "^[a-z0-9][a-z0-9-]{1,48}[a-z0-9]$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["unitId", "ownerEmail", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Dados cadastrais privados e vínculo às barbearias do cliente autenticado."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Lista bloqueada (acesso SaaS travado exclusivamente para enikersom2020@gmail.com)."
+    },
+    "/unitAccess/{unitId}": {
+      "schema": { "$ref": "#/entities/UnitAccess" },
+      "description": "E-mail Google autorizado pelo Super Admin para gerenciar cada barbearia."
+    },
+    "/units/{unitId}": {
+      "schema": { "$ref": "#/entities/BarbershopUnit" },
+      "description": "Unidades de barbearia multi-tenant."
+    },
+    "/units/{unitId}/services/{serviceId}": {
+      "schema": { "$ref": "#/entities/ServiceItem" },
+      "description": "Catálogo de serviços de cada barbearia."
+    },
+    "/units/{unitId}/barbers/{barberId}": {
+      "schema": { "$ref": "#/entities/BarberProfile" },
+      "description": "Equipe de barbeiros de cada unidade."
+    },
+    "/units/{unitId}/promotions/{promoId}": {
+      "schema": { "$ref": "#/entities/UnitPromotion" },
+      "description": "Avisos e promoções configurados pela barbearia."
+    },
+    "/units/{unitId}/occupiedSlots/{slotId}": {
+      "schema": { "$ref": "#/entities/OccupiedSlot" },
+      "description": "Grade de disponibilidade sem dados pessoais."
+    },
+    "/units/{unitId}/appointments/{appointmentId}": {
+      "schema": { "$ref": "#/entities/Appointment" },
+      "description": "Agendamentos detalhados restritos ao cliente dono, proprietário da barbearia e Super Admin."
+    },
+    "/units/{unitId}/loyalty/{loyaltyId}": {
+      "schema": { "$ref": "#/entities/LoyaltyRecord" },
+      "description": "Cartão fidelidade de cada cliente por unidade."
+    }
+  }
+}

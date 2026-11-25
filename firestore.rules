@@ -1,0 +1,649 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Connection check endpoint (no PII, read-only single document)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // =========================================================================
+    // GLOBAL HARDENED PRIMITIVES
+    // =========================================================================
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUnitSlug(id) {
+      return id is string && id.size() >= 3 && id.size() <= 50 && id.matches('^[a-z0-9][a-z0-9-]{1,48}[a-z0-9]$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedSignedIn() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerifiedSignedIn() && request.auth.uid == uid;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedSignedIn() && request.auth.token.email == 'enikersom2020@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin();
+    }
+
+    function isUnitOwner(unitId) {
+      return isVerifiedSignedIn() &&
+        exists(/databases/$(database)/documents/units/$(unitId)) &&
+        get(/databases/$(database)/documents/units/$(unitId)).data.status == 'active' &&
+        get(/databases/$(database)/documents/units/$(unitId)).data.ownerUid == request.auth.uid &&
+        exists(/databases/$(database)/documents/unitAccess/$(unitId)) &&
+        get(/databases/$(database)/documents/unitAccess/$(unitId)).data.ownerUid == request.auth.uid &&
+        get(/databases/$(database)/documents/unitAccess/$(unitId)).data.ownerEmail == request.auth.token.email;
+    }
+
+    function isValidTimeStr(t) {
+      return t is string && t.size() == 5 && t.matches('^\\d{2}:\\d{2}$');
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isNullableString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // =========================================================================
+    // ENTITY VALIDATION BLUEPRINTS
+    // =========================================================================
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'email', 'name', 'phone', 'registeredUnitIds', 'defaultUnitId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'name', 'phone', 'birthDate', 'instagram', 'preferredStyle',
+          'registeredUnitIds', 'defaultUnitId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.phone is string && data.phone.size() >= 10 && data.phone.size() <= 20 &&
+        isOptionalString(data, 'birthDate', 10) &&
+        isOptionalString(data, 'instagram', 60) &&
+        isOptionalString(data, 'preferredStyle', 60) &&
+        data.registeredUnitIds is list &&
+        data.registeredUnitIds.size() >= 1 &&
+        data.registeredUnitIds.size() <= 20 &&
+        data.registeredUnitIds[0] is string &&
+        isValidUnitSlug(data.defaultUnitId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUnitAccess(data, unitId) {
+      return data.keys().hasAll(['unitId', 'ownerEmail', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['unitId', 'ownerEmail', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.unitId == unitId &&
+        isValidUnitSlug(data.unitId) &&
+        data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 120 &&
+        isNullableString(data, 'ownerUid', 128) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUnit(data, unitId) {
+      return data.keys().hasAll([
+          'id', 'name', 'city', 'address', 'phone', 'plan', 'monthlyFee', 'status',
+          'loyaltyTarget', 'openHour', 'closeHour', 'slotIntervalMinutes', 'heroImage',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'name', 'city', 'address', 'phone', 'plan', 'monthlyFee', 'status',
+          'loyaltyTarget', 'openHour', 'closeHour', 'slotIntervalMinutes', 'heroImage',
+          'ownerUid', 'ownerEmail', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == unitId &&
+        isValidUnitSlug(data.id) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 80 &&
+        data.address is string && data.address.size() >= 2 && data.address.size() <= 140 &&
+        data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 24 &&
+        data.plan in ['Starter', 'Pro', 'Enterprise'] &&
+        data.monthlyFee is number && data.monthlyFee >= 0 && data.monthlyFee <= 10000 &&
+        data.status in ['active', 'suspended'] &&
+        data.loyaltyTarget is int && data.loyaltyTarget >= 3 && data.loyaltyTarget <= 30 &&
+        isValidTimeStr(data.openHour) &&
+        isValidTimeStr(data.closeHour) &&
+        data.slotIntervalMinutes is int && data.slotIntervalMinutes >= 15 && data.slotIntervalMinutes <= 120 &&
+        data.heroImage is string && data.heroImage.size() >= 1 && data.heroImage.size() <= 300 &&
+        isNullableString(data, 'ownerUid', 128) &&
+        isNullableString(data, 'ownerEmail', 120) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidService(data, unitId, serviceId) {
+      return data.keys().hasAll([
+          'id', 'unitId', 'name', 'category', 'price', 'durationMinutes', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'unitId', 'unitOwnerUid', 'name', 'category', 'price', 'durationMinutes', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == serviceId &&
+        isValidId(data.id) &&
+        data.unitId == unitId &&
+        isNullableString(data, 'unitOwnerUid', 128) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.category in ['Cabelo', 'Barba', 'Combo', 'Tratamento'] &&
+        data.price is number && data.price >= 0 && data.price <= 10000 &&
+        data.durationMinutes is int && data.durationMinutes >= 5 && data.durationMinutes <= 360 &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBarber(data, unitId, barberId) {
+      return data.keys().hasAll([
+          'id', 'unitId', 'name', 'specialty', 'avatarUrl', 'commissionRate', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'unitId', 'unitOwnerUid', 'name', 'specialty', 'avatarUrl', 'commissionRate', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == barberId &&
+        isValidId(data.id) &&
+        data.unitId == unitId &&
+        isNullableString(data, 'unitOwnerUid', 128) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.specialty is string && data.specialty.size() >= 2 && data.specialty.size() <= 100 &&
+        data.avatarUrl is string && data.avatarUrl.size() >= 1 && data.avatarUrl.size() <= 300 &&
+        data.commissionRate is number && data.commissionRate >= 0 && data.commissionRate <= 100 &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPromotion(data, unitId, promoId) {
+      return data.keys().hasAll([
+          'id', 'unitId', 'title', 'message', 'highlight', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'unitId', 'unitOwnerUid', 'title', 'message', 'highlight', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == promoId &&
+        isValidId(data.id) &&
+        data.unitId == unitId &&
+        isNullableString(data, 'unitOwnerUid', 128) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 80 &&
+        data.message is string && data.message.size() >= 3 && data.message.size() <= 240 &&
+        data.highlight in ['Promoção', 'Aviso', 'Fidelidade', 'Destaque'] &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOccupiedSlot(data, unitId, slotId) {
+      return data.keys().hasAll([
+          'id', 'unitId', 'barberId', 'date', 'time', 'status', 'appointmentId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'unitId', 'barberId', 'date', 'time', 'status', 'appointmentId',
+          'clientUid', 'unitOwnerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == slotId &&
+        isValidId(data.id) &&
+        data.unitId == unitId &&
+        isValidId(data.barberId) &&
+        isValidDateStr(data.date) &&
+        isValidTimeStr(data.time) &&
+        data.status in ['confirmed', 'cancelled'] &&
+        isValidId(data.appointmentId) &&
+        isNullableString(data, 'clientUid', 128) &&
+        isNullableString(data, 'unitOwnerUid', 128) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAppointment(data, unitId, appointmentId) {
+      return data.keys().hasAll([
+          'id', 'unitId', 'serviceId', 'serviceName', 'servicePrice', 'durationMinutes',
+          'barberId', 'barberName', 'clientName', 'clientPhone', 'date', 'time',
+          'status', 'notes', 'loyaltyAwarded', 'redeemedFreeCut', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'unitId', 'unitOwnerUid', 'clientUid', 'serviceId', 'serviceName',
+          'servicePrice', 'durationMinutes', 'barberId', 'barberName', 'clientName',
+          'clientPhone', 'date', 'time', 'status', 'notes', 'loyaltyAwarded',
+          'redeemedFreeCut', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == appointmentId &&
+        isValidId(data.id) &&
+        data.unitId == unitId &&
+        isNullableString(data, 'unitOwnerUid', 128) &&
+        isNullableString(data, 'clientUid', 128) &&
+        isValidId(data.serviceId) &&
+        data.serviceName is string && data.serviceName.size() >= 2 && data.serviceName.size() <= 80 &&
+        data.servicePrice is number && data.servicePrice >= 0 && data.servicePrice <= 10000 &&
+        data.durationMinutes is int && data.durationMinutes >= 5 && data.durationMinutes <= 360 &&
+        isValidId(data.barberId) &&
+        data.barberName is string && data.barberName.size() >= 2 && data.barberName.size() <= 80 &&
+        data.clientName is string && data.clientName.size() >= 2 && data.clientName.size() <= 80 &&
+        data.clientPhone is string && data.clientPhone.size() >= 10 && data.clientPhone.size() <= 20 &&
+        isValidDateStr(data.date) &&
+        isValidTimeStr(data.time) &&
+        data.status in ['confirmed', 'completed', 'cancelled', 'no_show'] &&
+        data.notes is string && data.notes.size() <= 240 &&
+        data.loyaltyAwarded is bool &&
+        data.redeemedFreeCut is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLoyalty(data, unitId, loyaltyId) {
+      return data.keys().hasAll([
+          'key', 'unitId', 'clientPhone', 'clientName', 'points', 'totalCompletedCuts',
+          'freeCutsRedeemed', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'key', 'unitId', 'unitOwnerUid', 'clientUid', 'clientPhone', 'clientName',
+          'clientEmail', 'clientBirthDate', 'clientInstagram', 'clientPreferredStyle',
+          'points', 'totalCompletedCuts', 'freeCutsRedeemed', 'createdAt', 'updatedAt'
+        ]) &&
+        data.key == loyaltyId &&
+        isValidId(data.key) &&
+        data.unitId == unitId &&
+        isNullableString(data, 'unitOwnerUid', 128) &&
+        isNullableString(data, 'clientUid', 128) &&
+        data.clientPhone is string && data.clientPhone.size() >= 10 && data.clientPhone.size() <= 20 &&
+        data.clientName is string && data.clientName.size() >= 2 && data.clientName.size() <= 80 &&
+        isOptionalString(data, 'clientEmail', 120) &&
+        isOptionalString(data, 'clientBirthDate', 10) &&
+        isOptionalString(data, 'clientInstagram', 60) &&
+        isOptionalString(data, 'clientPreferredStyle', 60) &&
+        data.points is int && data.points >= 0 && data.points <= 1000 &&
+        data.totalCompletedCuts is int && data.totalCompletedCuts >= 0 && data.totalCompletedCuts <= 10000 &&
+        data.freeCutsRedeemed is int && data.freeCutsRedeemed >= 0 && data.freeCutsRedeemed <= 1000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // COLLECTION MATCH RULES
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isBootstrappedAdmin();
+      allow create: if isVerifiedSignedIn() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        (isOwner(userId) || isAdmin()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedSignedIn() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        (isOwner(userId) || isAdmin()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'phone', 'birthDate', 'instagram', 'preferredStyle',
+          'registeredUnitIds', 'defaultUnitId', 'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /admins/{adminUid} {
+      // Super Admin exclusivo via e-mail verificado enikersom2020@gmail.com; delegação desativada
+      allow read, write: if false;
+    }
+
+    match /unitAccess/{unitId} {
+      allow get: if isValidUnitSlug(unitId) && isVerifiedSignedIn() && (
+        isAdmin() ||
+        existing().ownerUid == request.auth.uid ||
+        existing().ownerEmail == request.auth.token.email
+      );
+      allow list: if isAdmin();
+      allow create: if isValidUnitSlug(unitId) &&
+        isAdmin() &&
+        isValidUnitAccess(incoming(), unitId) &&
+        existsAfter(/databases/$(database)/documents/units/$(unitId)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedSignedIn() &&
+        isValidUnitSlug(unitId) &&
+        isValidUnitAccess(incoming(), unitId) &&
+        incoming().unitId == existing().unitId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            (!('ownerUid' in existing()) || existing().ownerUid == null) &&
+            existing().ownerEmail == request.auth.token.email &&
+            incoming().ownerUid == request.auth.uid &&
+            incoming().ownerEmail == existing().ownerEmail &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidUnitSlug(unitId) && isAdmin();
+    }
+
+    match /units/{unitId} {
+      allow get: if isValidUnitSlug(unitId) && (
+        existing().status == 'active' ||
+        isBootstrappedAdmin()
+      );
+      allow list: if resource.data.status == 'active' ||
+        isBootstrappedAdmin();
+      allow create: if isValidUnitSlug(unitId) &&
+        isAdmin() &&
+        isValidUnit(incoming(), unitId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedSignedIn() &&
+        isValidUnitSlug(unitId) &&
+        isValidUnit(incoming(), unitId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            existing().status == 'active' &&
+            (!('ownerUid' in existing()) || existing().ownerUid == null) &&
+            incoming().ownerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'updatedAt']) &&
+            exists(/databases/$(database)/documents/unitAccess/$(unitId)) &&
+            get(/databases/$(database)/documents/unitAccess/$(unitId)).data.ownerEmail == request.auth.token.email &&
+            getAfter(/databases/$(database)/documents/unitAccess/$(unitId)).data.ownerUid == request.auth.uid
+          ) ||
+          (
+            existing().status == 'active' &&
+            existing().ownerUid == request.auth.uid &&
+            incoming().ownerUid == existing().ownerUid &&
+            exists(/databases/$(database)/documents/unitAccess/$(unitId)) &&
+            get(/databases/$(database)/documents/unitAccess/$(unitId)).data.ownerUid == request.auth.uid &&
+            get(/databases/$(database)/documents/unitAccess/$(unitId)).data.ownerEmail == request.auth.token.email &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'city', 'address', 'phone', 'openHour', 'closeHour', 'loyaltyTarget', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidUnitSlug(unitId) && isAdmin();
+
+      match /services/{serviceId} {
+        allow get: if isValidUnitSlug(unitId) && isValidId(serviceId) && (
+          existing().active == true || isAdmin() || isUnitOwner(unitId)
+        );
+        allow list: if resource.data.active == true ||
+          isBootstrappedAdmin() ||
+          (isVerifiedSignedIn() && resource.data.unitOwnerUid == request.auth.uid);
+        allow create: if isValidUnitSlug(unitId) &&
+          isValidId(serviceId) &&
+          isValidService(incoming(), unitId, serviceId) &&
+          existsAfter(/databases/$(database)/documents/units/$(unitId)) &&
+          (isAdmin() || isUnitOwner(unitId)) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidUnitSlug(unitId) &&
+          isValidId(serviceId) &&
+          isValidService(incoming(), unitId, serviceId) &&
+          incoming().id == existing().id &&
+          incoming().unitId == existing().unitId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            (isUnitOwner(unitId) && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'category', 'price', 'durationMinutes', 'active', 'unitOwnerUid', 'updatedAt'
+            ]))
+          );
+        allow delete: if isValidUnitSlug(unitId) && isValidId(serviceId) && (isAdmin() || isUnitOwner(unitId));
+      }
+
+      match /barbers/{barberId} {
+        allow get: if isValidUnitSlug(unitId) && isValidId(barberId) && (
+          existing().active == true || isAdmin() || isUnitOwner(unitId)
+        );
+        allow list: if resource.data.active == true ||
+          isBootstrappedAdmin() ||
+          (isVerifiedSignedIn() && resource.data.unitOwnerUid == request.auth.uid);
+        allow create: if isValidUnitSlug(unitId) &&
+          isValidId(barberId) &&
+          isValidBarber(incoming(), unitId, barberId) &&
+          existsAfter(/databases/$(database)/documents/units/$(unitId)) &&
+          (isAdmin() || isUnitOwner(unitId)) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidUnitSlug(unitId) &&
+          isValidId(barberId) &&
+          isValidBarber(incoming(), unitId, barberId) &&
+          incoming().id == existing().id &&
+          incoming().unitId == existing().unitId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            (isUnitOwner(unitId) && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'specialty', 'avatarUrl', 'commissionRate', 'active', 'unitOwnerUid', 'updatedAt'
+            ]))
+          );
+        allow delete: if isValidUnitSlug(unitId) && isValidId(barberId) && (isAdmin() || isUnitOwner(unitId));
+      }
+
+      match /promotions/{promoId} {
+        allow get: if isValidUnitSlug(unitId) && isValidId(promoId) && (
+          existing().active == true || isAdmin() || isUnitOwner(unitId)
+        );
+        allow list: if resource.data.active == true ||
+          isBootstrappedAdmin() ||
+          (isVerifiedSignedIn() && resource.data.unitOwnerUid == request.auth.uid);
+        allow create: if isValidUnitSlug(unitId) &&
+          isValidId(promoId) &&
+          isValidPromotion(incoming(), unitId, promoId) &&
+          existsAfter(/databases/$(database)/documents/units/$(unitId)) &&
+          (isAdmin() || isUnitOwner(unitId)) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidUnitSlug(unitId) &&
+          isValidId(promoId) &&
+          isValidPromotion(incoming(), unitId, promoId) &&
+          incoming().id == existing().id &&
+          incoming().unitId == existing().unitId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            (isUnitOwner(unitId) && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'message', 'highlight', 'active', 'unitOwnerUid', 'updatedAt'
+            ]))
+          );
+        allow delete: if isValidUnitSlug(unitId) && isValidId(promoId) && (isAdmin() || isUnitOwner(unitId));
+      }
+
+      match /occupiedSlots/{slotId} {
+        allow get: if isValidUnitSlug(unitId) && isValidId(slotId);
+        allow list: if (resource.data.unitId == unitId && resource.data.status in ['confirmed', 'cancelled']) ||
+          isBootstrappedAdmin();
+        allow create: if isVerifiedSignedIn() &&
+          isValidUnitSlug(unitId) &&
+          isValidId(slotId) &&
+          isValidOccupiedSlot(incoming(), unitId, slotId) &&
+          incoming().status == 'confirmed' &&
+          exists(/databases/$(database)/documents/units/$(unitId)) &&
+          get(/databases/$(database)/documents/units/$(unitId)).data.status == 'active' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            isUnitOwner(unitId) ||
+            incoming().clientUid == request.auth.uid
+          );
+        allow update: if isVerifiedSignedIn() &&
+          isValidUnitSlug(unitId) &&
+          isValidId(slotId) &&
+          isValidOccupiedSlot(incoming(), unitId, slotId) &&
+          incoming().id == existing().id &&
+          incoming().unitId == existing().unitId &&
+          incoming().barberId == existing().barberId &&
+          incoming().date == existing().date &&
+          incoming().time == existing().time &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            isUnitOwner(unitId) ||
+            (existing().clientUid == request.auth.uid && incoming().status == 'cancelled' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+            (existing().status == 'cancelled' && incoming().status == 'confirmed' && incoming().clientUid == request.auth.uid && incoming().unitOwnerUid == get(/databases/$(database)/documents/units/$(unitId)).data.ownerUid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'appointmentId', 'clientUid', 'unitOwnerUid', 'updatedAt']))
+          );
+        allow delete: if isValidUnitSlug(unitId) && isValidId(slotId) && (isAdmin() || isUnitOwner(unitId));
+      }
+
+      match /appointments/{appointmentId} {
+        allow get: if isVerifiedSignedIn() &&
+          isValidUnitSlug(unitId) &&
+          isValidId(appointmentId) && (
+            existing().clientUid == request.auth.uid ||
+            isUnitOwner(unitId) ||
+            isAdmin()
+          );
+        allow list: if isVerifiedSignedIn() && (
+          resource.data.clientUid == request.auth.uid ||
+          resource.data.unitOwnerUid == request.auth.uid ||
+          isBootstrappedAdmin()
+        );
+        allow create: if isVerifiedSignedIn() &&
+          isValidUnitSlug(unitId) &&
+          isValidId(appointmentId) &&
+          isValidAppointment(incoming(), unitId, appointmentId) &&
+          incoming().status == 'confirmed' &&
+          exists(/databases/$(database)/documents/units/$(unitId)) &&
+          get(/databases/$(database)/documents/units/$(unitId)).data.status == 'active' &&
+          get(/databases/$(database)/documents/units/$(unitId)).data.ownerUid == incoming().unitOwnerUid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            isUnitOwner(unitId) ||
+            (incoming().clientUid == request.auth.uid && incoming().loyaltyAwarded == false)
+          );
+        allow update: if isVerifiedSignedIn() &&
+          isValidUnitSlug(unitId) &&
+          isValidId(appointmentId) &&
+          isValidAppointment(incoming(), unitId, appointmentId) &&
+          incoming().id == existing().id &&
+          incoming().unitId == existing().unitId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            (
+              isUnitOwner(unitId) &&
+              existing().status == 'confirmed' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'loyaltyAwarded', 'unitOwnerUid', 'updatedAt'])
+            ) ||
+            (
+              isUnitOwner(unitId) &&
+              (!('unitOwnerUid' in existing()) || existing().unitOwnerUid == null) &&
+              incoming().unitOwnerUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['unitOwnerUid', 'updatedAt'])
+            ) ||
+            (
+              existing().clientUid == request.auth.uid &&
+              existing().status == 'confirmed' &&
+              incoming().status == 'cancelled' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidUnitSlug(unitId) && isValidId(appointmentId) && isAdmin();
+      }
+
+      match /loyalty/{loyaltyId} {
+        allow get: if isVerifiedSignedIn() &&
+          isValidUnitSlug(unitId) &&
+          isValidId(loyaltyId) && (
+            existing().clientUid == request.auth.uid ||
+            isUnitOwner(unitId) ||
+            isAdmin()
+          );
+        allow list: if isVerifiedSignedIn() && (
+          resource.data.clientUid == request.auth.uid ||
+          resource.data.unitOwnerUid == request.auth.uid ||
+          isBootstrappedAdmin()
+        );
+        allow create: if isVerifiedSignedIn() &&
+          isValidUnitSlug(unitId) &&
+          isValidId(loyaltyId) &&
+          isValidLoyalty(incoming(), unitId, loyaltyId) &&
+          exists(/databases/$(database)/documents/units/$(unitId)) &&
+          get(/databases/$(database)/documents/units/$(unitId)).data.ownerUid == incoming().unitOwnerUid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            isUnitOwner(unitId) ||
+            (
+              incoming().clientUid == request.auth.uid &&
+              incoming().points == 0 &&
+              incoming().totalCompletedCuts == 0 &&
+              incoming().freeCutsRedeemed == 0
+            )
+          );
+        allow update: if isVerifiedSignedIn() &&
+          isValidUnitSlug(unitId) &&
+          isValidId(loyaltyId) &&
+          isValidLoyalty(incoming(), unitId, loyaltyId) &&
+          incoming().key == existing().key &&
+          incoming().unitId == existing().unitId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            (
+              isUnitOwner(unitId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'clientName', 'clientEmail', 'clientBirthDate', 'clientInstagram',
+                'clientPreferredStyle', 'points', 'totalCompletedCuts', 'freeCutsRedeemed',
+                'unitOwnerUid', 'updatedAt'
+              ])
+            ) ||
+            (
+              existing().clientUid == request.auth.uid &&
+              incoming().totalCompletedCuts == existing().totalCompletedCuts && (
+                (
+                  incoming().points == existing().points &&
+                  incoming().freeCutsRedeemed == existing().freeCutsRedeemed &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'clientName', 'clientEmail', 'clientBirthDate', 'clientInstagram',
+                    'clientPreferredStyle', 'updatedAt'
+                  ])
+                ) ||
+                (
+                  existing().points >= get(/databases/$(database)/documents/units/$(unitId)).data.loyaltyTarget &&
+                  incoming().points == existing().points - get(/databases/$(database)/documents/units/$(unitId)).data.loyaltyTarget &&
+                  incoming().freeCutsRedeemed == existing().freeCutsRedeemed + 1 &&
+                  incoming().diff(existing()).affectedKeys().hasOnly(['points', 'freeCutsRedeemed', 'updatedAt'])
+                )
+              )
+            )
+          );
+        allow delete: if isValidUnitSlug(unitId) && isValidId(loyaltyId) && isAdmin();
+      }
+    }
+  }
+}

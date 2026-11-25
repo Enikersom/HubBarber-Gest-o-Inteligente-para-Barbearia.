@@ -1,0 +1,12 @@
+node_modules/
+build/
+dist/
+coverage/
+.netlify/
+.firebase/
+.DS_Store
+*.log
+firebase-debug.log*
+firestore-debug.log*
+.env*
+!.env.example

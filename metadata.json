@@ -1,0 +1,6 @@
+{
+  "name": "HubBarber SaaS",
+  "description": "Plataforma SaaS multi-barbearias para agendamento online, programa de fidelidade e gestão completa de unidades.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
