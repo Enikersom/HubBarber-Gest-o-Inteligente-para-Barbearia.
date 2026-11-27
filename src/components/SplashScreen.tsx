@@ -11,19 +11,17 @@ export function SplashScreen({ onFinish }: SplashScreenProps) {
   const [secondsLeft, setSecondsLeft] = useState(SPLASH_DURATION_SECONDS);
 
   useEffect(() => {
-    const interval = window.setInterval(() => {
-      setSecondsLeft((prev) => {
-        if (prev <= 1) {
-          window.clearInterval(interval);
-          onFinish();
-          return 0;
-        }
-        return prev - 1;
-      });
+    if (secondsLeft <= 0) {
+      onFinish();
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      setSecondsLeft((prev) => Math.max(0, prev - 1));
     }, 1000);
 
-    return () => window.clearInterval(interval);
-  }, [onFinish]);
+    return () => window.clearTimeout(timer);
+  }, [secondsLeft, onFinish]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {

@@ -325,8 +325,10 @@ service cloud.firestore {
     match /unitAccess/{unitId} {
       allow get: if isValidUnitSlug(unitId) && isVerifiedSignedIn() && (
         isAdmin() ||
-        existing().ownerUid == request.auth.uid ||
-        existing().ownerEmail == request.auth.token.email
+        (resource != null && (
+          existing().ownerUid == request.auth.uid ||
+          existing().ownerEmail == request.auth.token.email
+        ))
       );
       allow list: if isAdmin();
       allow create: if isValidUnitSlug(unitId) &&
@@ -355,8 +357,8 @@ service cloud.firestore {
 
     match /units/{unitId} {
       allow get: if isValidUnitSlug(unitId) && (
-        existing().status == 'active' ||
-        isBootstrappedAdmin()
+        isBootstrappedAdmin() ||
+        (resource != null && existing().status == 'active')
       );
       allow list: if resource.data.status == 'active' ||
         isBootstrappedAdmin();
@@ -397,7 +399,7 @@ service cloud.firestore {
 
       match /services/{serviceId} {
         allow get: if isValidUnitSlug(unitId) && isValidId(serviceId) && (
-          existing().active == true || isAdmin() || isUnitOwner(unitId)
+          isAdmin() || isUnitOwner(unitId) || (resource != null && existing().active == true)
         );
         allow list: if resource.data.active == true ||
           isBootstrappedAdmin() ||
@@ -426,7 +428,7 @@ service cloud.firestore {
 
       match /barbers/{barberId} {
         allow get: if isValidUnitSlug(unitId) && isValidId(barberId) && (
-          existing().active == true || isAdmin() || isUnitOwner(unitId)
+          isAdmin() || isUnitOwner(unitId) || (resource != null && existing().active == true)
         );
         allow list: if resource.data.active == true ||
           isBootstrappedAdmin() ||
@@ -455,7 +457,7 @@ service cloud.firestore {
 
       match /promotions/{promoId} {
         allow get: if isValidUnitSlug(unitId) && isValidId(promoId) && (
-          existing().active == true || isAdmin() || isUnitOwner(unitId)
+          isAdmin() || isUnitOwner(unitId) || (resource != null && existing().active == true)
         );
         allow list: if resource.data.active == true ||
           isBootstrappedAdmin() ||
@@ -522,9 +524,9 @@ service cloud.firestore {
         allow get: if isVerifiedSignedIn() &&
           isValidUnitSlug(unitId) &&
           isValidId(appointmentId) && (
-            existing().clientUid == request.auth.uid ||
+            isAdmin() ||
             isUnitOwner(unitId) ||
-            isAdmin()
+            (resource != null && existing().clientUid == request.auth.uid)
           );
         allow list: if isVerifiedSignedIn() && (
           resource.data.clientUid == request.auth.uid ||
@@ -538,7 +540,8 @@ service cloud.firestore {
           incoming().status == 'confirmed' &&
           exists(/databases/$(database)/documents/units/$(unitId)) &&
           get(/databases/$(database)/documents/units/$(unitId)).data.status == 'active' &&
-          get(/databases/$(database)/documents/units/$(unitId)).data.ownerUid == incoming().unitOwnerUid &&
+          ((!('ownerUid' in get(/databases/$(database)/documents/units/$(unitId)).data) && incoming().unitOwnerUid == null) ||
+            get(/databases/$(database)/documents/units/$(unitId)).data.ownerUid == incoming().unitOwnerUid) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time && (
             isAdmin() ||
@@ -579,9 +582,10 @@ service cloud.firestore {
         allow get: if isVerifiedSignedIn() &&
           isValidUnitSlug(unitId) &&
           isValidId(loyaltyId) && (
-            existing().clientUid == request.auth.uid ||
+            isAdmin() ||
             isUnitOwner(unitId) ||
-            isAdmin()
+            (resource == null && loyaltyId == request.auth.uid) ||
+            (resource != null && existing().clientUid == request.auth.uid)
           );
         allow list: if isVerifiedSignedIn() && (
           resource.data.clientUid == request.auth.uid ||
@@ -593,13 +597,15 @@ service cloud.firestore {
           isValidId(loyaltyId) &&
           isValidLoyalty(incoming(), unitId, loyaltyId) &&
           exists(/databases/$(database)/documents/units/$(unitId)) &&
-          get(/databases/$(database)/documents/units/$(unitId)).data.ownerUid == incoming().unitOwnerUid &&
+          ((!('ownerUid' in get(/databases/$(database)/documents/units/$(unitId)).data) && incoming().unitOwnerUid == null) ||
+            get(/databases/$(database)/documents/units/$(unitId)).data.ownerUid == incoming().unitOwnerUid) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time && (
             isAdmin() ||
             isUnitOwner(unitId) ||
             (
               incoming().clientUid == request.auth.uid &&
+              loyaltyId == request.auth.uid &&
               incoming().points == 0 &&
               incoming().totalCompletedCuts == 0 &&
               incoming().freeCutsRedeemed == 0
