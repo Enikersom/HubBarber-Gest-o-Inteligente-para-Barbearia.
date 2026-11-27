@@ -9,6 +9,8 @@ import { PortalEntryView } from './components/PortalEntryView';
 import { ClientPortalView } from './components/ClientPortalView';
 import { BarberPanelView } from './components/BarberPanelView';
 import { SuperAdminView } from './components/SuperAdminView';
+import { SplashScreen } from './components/SplashScreen';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 function HubBarberContent() {
   const [session, setSession] = useState<AuthSession | null>(null);
@@ -17,6 +19,11 @@ function HubBarberContent() {
   const [units, setUnits] = useState<PublicBarbershopUnit[]>([]);
   const [loadingUnits, setLoadingUnits] = useState(true);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [showSplash, setShowSplash] = useState<boolean>(true);
+
+  const handleCloseSplash = useCallback(() => {
+    setShowSplash(false);
+  }, []);
 
   const notify = useCallback((tone: ToastTone, message: string) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -69,17 +76,13 @@ function HubBarberContent() {
     await loadUnits();
   }, [loadUnits]);
 
-  if (!authReady) {
-    return (
-      <div className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-6">
-        <p className="text-sm text-zinc-400">Conectando ao Firebase...</p>
-      </div>
-    );
-  }
-
   return (
     <>
-      {!session || !firebaseUser ? (
+      {!authReady ? (
+        <div className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-6">
+          <p className="text-sm text-zinc-400">Carregando...</p>
+        </div>
+      ) : !session || !firebaseUser ? (
         <PortalEntryView
           units={units}
           loadingUnits={loadingUnits}
@@ -100,6 +103,8 @@ function HubBarberContent() {
         />
       )}
 
+      {showSplash && <SplashScreen onFinish={handleCloseSplash} />}
+      <OfflineIndicator />
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </>
   );

@@ -23,6 +23,7 @@ import {
 import type { AuthSession, PublicBarbershopUnit, UnitPromotion, UserRole } from '../types/hubbarber';
 import { maskPhoneInput } from '../lib/api';
 import { ImageWithFallback } from './ImageWithFallback';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface PortalEntryViewProps {
   units: PublicBarbershopUnit[];
@@ -267,42 +268,20 @@ export function PortalEntryView({
               e.preventDefault();
               exitQrMode('client');
             }}
-            className="text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2.5 text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0"
           >
-            Hub<span className="text-amber-500">Barber</span>
+            <img
+              src="/assets/aistudio/Emblema_3D_HubBarber_com_Tesoura_e_Coroa_b50c97d5.png"
+              alt="HubBarber"
+              className="w-8 h-8 object-contain"
+            />
+            <span>
+              Hub<span className="text-amber-500">Barber</span>
+            </span>
           </a>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-zinc-400">
-            <button
-              type="button"
-              onClick={() => exitQrMode('client')}
-              className={`hover:text-zinc-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                !qrUnit && activeTab === 'client' ? 'text-amber-400' : ''
-              }`}
-            >
-              Para Clientes
-            </button>
-            <button
-              type="button"
-              onClick={() => exitQrMode('barber')}
-              className={`hover:text-zinc-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                !qrUnit && activeTab === 'barber' ? 'text-amber-400' : ''
-              }`}
-            >
-              Para Barbearias
-            </button>
-            <button
-              type="button"
-              onClick={() => exitQrMode('superadmin')}
-              className={`hover:text-zinc-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                !qrUnit && activeTab === 'superadmin' ? 'text-amber-400' : ''
-              }`}
-            >
-              Controle SaaS
-            </button>
-          </nav>
-
-          <div className="flex items-center shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <PWAInstallButton />
             <button
               type="button"
               onClick={focusLoginCard}
@@ -335,27 +314,6 @@ export function PortalEntryView({
               </h1>
               <p className="text-sm sm:text-base text-zinc-300 max-w-xl leading-relaxed">
                 Acesso exclusivo via QR Code da sua barbearia. Controle de horários em tempo real, promoções rotativas e cartão fidelidade integrado.
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 border border-zinc-800 rounded-xl bg-zinc-900/60 divide-x divide-zinc-800">
-            <div className="p-4 sm:p-5">
-              <p className="text-xs text-zinc-400">Barbearias Ativas</p>
-              <p className="text-xl sm:text-2xl font-semibold text-white font-mono tabular-nums mt-1">
-                {loadingUnits ? '—' : units.length}
-              </p>
-            </div>
-            <div className="p-4 sm:p-5">
-              <p className="text-xs text-zinc-400">Reserva em Tempo Real</p>
-              <p className="text-xl sm:text-2xl font-semibold text-amber-400 font-mono tabular-nums mt-1">
-                30 min
-              </p>
-            </div>
-            <div className="p-4 sm:p-5">
-              <p className="text-xs text-zinc-400">Fidelidade Integrada</p>
-              <p className="text-xl sm:text-2xl font-semibold text-amber-400 font-mono tabular-nums mt-1">
-                100%
               </p>
             </div>
           </div>
@@ -531,7 +489,7 @@ export function PortalEntryView({
                   >
                     Voltar ao login geral
                   </button>
-                  <span>Firestore em tempo real</span>
+                  <span>Agendamento em tempo real</span>
                 </div>
               </>
             ) : (
@@ -543,7 +501,7 @@ export function PortalEntryView({
                   </div>
                   <div>
                     <h2 className="text-lg font-bold text-white leading-tight">Área de Login Restrita</h2>
-                    <p className="text-xs text-zinc-400">Autenticação segura via Google e Firestore</p>
+                    <p className="text-xs text-zinc-400">Acesso protegido para clientes, barbearias e gestão</p>
                   </div>
                 </div>
 
@@ -666,7 +624,7 @@ export function PortalEntryView({
                     </div>
 
                     {checkingBarberStatus ? (
-                      <p className="text-xs text-zinc-400">Verificando status no Firestore...</p>
+                      <p className="text-xs text-zinc-400">Verificando status da unidade...</p>
                     ) : units.length === 0 ? (
                       <p className="text-xs text-amber-400 leading-relaxed">
                         Nenhuma unidade no banco ainda. Entre no Super Admin uma vez para inicializar as barbearias ou cadastrar a primeira unidade.
@@ -713,11 +671,6 @@ export function PortalEntryView({
                     </button>
                   </div>
                 )}
-
-                <div className="pt-3 border-t border-zinc-800 flex items-center justify-between text-xs text-zinc-500">
-                  <span>Firebase Auth · Google</span>
-                  <span>Firestore Database</span>
-                </div>
               </>
             )}
           </div>
