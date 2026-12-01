@@ -1,46 +1,61 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Clock } from 'lucide-react';
 import { AppBackdrop } from './AppBackdrop';
 
-const SPLASH_DURATION_SECONDS = 5; // 5 segundos
+const SPLASH_DURATION_MS = 5000; // 5 segundos
 
 interface SplashScreenProps {
   onFinish: () => void;
 }
 
 export function SplashScreen({ onFinish }: SplashScreenProps) {
-  const [secondsLeft, setSecondsLeft] = useState(SPLASH_DURATION_SECONDS);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const onFinishRef = useRef(onFinish);
+  const finishedRef = useRef(false);
+
+  onFinishRef.current = onFinish;
+
+  const triggerFinish = () => {
+    if (finishedRef.current) return;
+    finishedRef.current = true;
+    onFinishRef.current();
+  };
 
   useEffect(() => {
-    if (secondsLeft <= 0) {
-      onFinish();
-      return;
-    }
+    const startTime = performance.now();
+    let rafId = 0;
 
-    const timer = window.setTimeout(() => {
-      setSecondsLeft((prev) => Math.max(0, prev - 1));
-    }, 1000);
+    const tick = (now: number) => {
+      const elapsed = now - startTime;
+      if (elapsed >= SPLASH_DURATION_MS) {
+        setElapsedMs(SPLASH_DURATION_MS);
+        triggerFinish();
+        return;
+      }
+      setElapsedMs(elapsed);
+      rafId = window.requestAnimationFrame(tick);
+    };
 
-    return () => window.clearTimeout(timer);
-  }, [secondsLeft, onFinish]);
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, []);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Enter' || e.key === 'Escape' || e.key === ' ') {
         e.preventDefault();
-        onFinish();
+        triggerFinish();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onFinish]);
+  }, []);
 
+  const secondsLeft = Math.ceil(Math.max(0, SPLASH_DURATION_MS - elapsedMs) / 1000);
   const minutes = Math.floor(secondsLeft / 60);
   const seconds = secondsLeft % 60;
   const formattedTime = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
-  const elapsedPercent = Math.round(
-    ((SPLASH_DURATION_SECONDS - secondsLeft) / SPLASH_DURATION_SECONDS) * 100
-  );
+  const elapsedPercent = Math.min(100, (elapsedMs / SPLASH_DURATION_MS) * 100);
 
   return (
     <div
@@ -88,7 +103,7 @@ export function SplashScreen({ onFinish }: SplashScreenProps) {
           </div>
           <div className="h-1.5 w-full rounded-full bg-zinc-800 overflow-hidden">
             <div
-              className="h-full bg-amber-500 transition-[width] duration-1000 ease-linear"
+              className="h-full bg-amber-500"
               style={{ width: `${Math.max(2, elapsedPercent)}%` }}
             />
           </div>
@@ -96,7 +111,7 @@ export function SplashScreen({ onFinish }: SplashScreenProps) {
 
         <button
           type="button"
-          onClick={onFinish}
+          onClick={triggerFinish}
           className="px-6 py-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-sm transition-colors inline-flex items-center gap-2 shadow-lg shadow-amber-500/20 cursor-pointer"
         >
           <span>Entrar no App</span>
