@@ -11,6 +11,7 @@ import { BarberPanelView } from './components/BarberPanelView';
 import { SuperAdminView } from './components/SuperAdminView';
 import { SplashScreen } from './components/SplashScreen';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { AppBackdrop } from './components/AppBackdrop';
 
 function HubBarberContent() {
   const [session, setSession] = useState<AuthSession | null>(null);
@@ -55,6 +56,8 @@ function HubBarberContent() {
       setAuthReady(true);
       if (!user) {
         setSession(null);
+      } else {
+        setSession((prev) => (prev && prev.uid === user.uid ? prev : null));
       }
     });
     return () => unsubscribe();
@@ -76,37 +79,47 @@ function HubBarberContent() {
     await loadUnits();
   }, [loadUnits]);
 
+  const backdropVariant = showSplash
+    ? 'splash'
+    : !session || !firebaseUser
+      ? 'login'
+      : 'workspace';
+
   return (
-    <>
-      {!authReady ? (
-        <div className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-6">
-          <p className="text-sm text-zinc-400">Carregando...</p>
-        </div>
-      ) : !session || !firebaseUser ? (
-        <PortalEntryView
-          units={units}
-          loadingUnits={loadingUnits}
-          onAuthenticated={setSession}
-          onUnitsRefresh={loadUnits}
-          onNotify={notify}
-        />
-      ) : session.role === 'client' ? (
-        <ClientPortalView session={session} onLogout={handleLogout} onNotify={notify} />
-      ) : session.role === 'barber' ? (
-        <BarberPanelView session={session} onLogout={handleLogout} onNotify={notify} />
-      ) : (
-        <SuperAdminView
-          session={session}
-          onLogout={handleLogout}
-          onUnitsChanged={loadUnits}
-          onNotify={notify}
-        />
-      )}
+    <div className="relative min-h-screen text-zinc-100">
+      <AppBackdrop variant={backdropVariant} />
+
+      <div className="relative z-10 min-h-screen">
+        {!authReady ? (
+          <div className="min-h-screen text-zinc-100 flex items-center justify-center p-6">
+            <p className="text-sm text-zinc-300">Carregando...</p>
+          </div>
+        ) : !session || !firebaseUser ? (
+          <PortalEntryView
+            units={units}
+            loadingUnits={loadingUnits}
+            onAuthenticated={setSession}
+            onUnitsRefresh={loadUnits}
+            onNotify={notify}
+          />
+        ) : session.role === 'client' ? (
+          <ClientPortalView session={session} onLogout={handleLogout} onNotify={notify} />
+        ) : session.role === 'barber' ? (
+          <BarberPanelView session={session} onLogout={handleLogout} onNotify={notify} />
+        ) : (
+          <SuperAdminView
+            session={session}
+            onLogout={handleLogout}
+            onUnitsChanged={loadUnits}
+            onNotify={notify}
+          />
+        )}
+      </div>
 
       {showSplash && <SplashScreen onFinish={handleCloseSplash} />}
       <OfflineIndicator />
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
-    </>
+    </div>
   );
 }
 

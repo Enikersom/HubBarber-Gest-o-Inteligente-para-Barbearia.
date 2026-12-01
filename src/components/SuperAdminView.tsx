@@ -2,6 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   CheckCircle2,
+  Clock,
+  Crown,
+  KeyRound,
+  Lock,
   LogOut,
   Mail,
   PauseCircle,
@@ -15,12 +19,21 @@ import { auth } from '../firebase';
 import {
   createUnitAsAdmin,
   deleteUnitAsAdmin,
+  getTrialDaysRemaining,
   isAdminEmail,
+  isUnitTrialExpired,
   loadAdminOverviewData,
+  planMonthlyFee,
   setUnitOwnerEmailAsAdmin,
   updateUnitAsAdmin,
 } from '../lib/firestoreRepo';
-import type { AdminBarbershopUnit, AuthSession, SaaSPlan } from '../types/hubbarber';
+import {
+  LIFETIME_PRICE_BRL,
+  type AdminBarbershopUnit,
+  type AuthSession,
+  type LicenseType,
+  type SaaSPlan,
+} from '../types/hubbarber';
 import { formatBRL, maskPhoneInput } from '../lib/api';
 import { ConfirmModal } from './ConfirmModal';
 import { QrCodeModal } from './QrCodeModal';
@@ -37,7 +50,9 @@ interface AdminOverviewResponse {
   metrics: {
     totalUnits: number;
     activeUnits: number;
+    expiredTrialUnits: number;
     mrr: number;
+    lifetimeRevenue: number;
     totalAppointments: number;
     platformGmv: number;
   };
@@ -51,7 +66,7 @@ export function SuperAdminView({
 }: SuperAdminViewProps) {
   const [data, setData] = useState<AdminOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'expired' | 'suspended'>('all');
   const [search, setSearch] = useState('');
 
   // Create unit modal
@@ -62,8 +77,14 @@ export function SuperAdminView({
   const [newAddress, setNewAddress] = useState('');
   const [newPhone, setNewPhone] = useState('');
   const [newPlan, setNewPlan] = useState<SaaSPlan>('Pro');
+  const [newLicenseType, setNewLicenseType] = useState<LicenseType>('trial');
   const [newOwnerEmail, setNewOwnerEmail] = useState('');
   const [creating, setCreating] = useState(false);
+
+  // License modal
+  const [licenseModalTarget, setLicenseModalTarget] = useState<AdminBarbershopUnit | null>(null);
+  const [licensePlanInput, setLicensePlanInput] = useState<SaaSPlan>('Pro');
+  const [savingLicense, setSavingLicense] = useState(false);
 
   // Owner email authorization modal
   const [ownerModalTarget, setOwnerModalTarget] = useState<AdminBarbershopUnit | null>(null);
@@ -108,7 +129,10 @@ export function SuperAdminView({
     if (!data) return [];
     const q = search.trim().toLowerCase();
     return data.units.filter((u) => {
-      if (statusFilter !== 'all' && u.status !== statusFilter) return false;
+      const expired = u.status === 'active' && isUnitTrialExpired(u);
+      if (statusFilter === 'active' && (u.status !== 'active' || expired)) return false;
+      if (statusFilter === 'expired' && !expired) return false;
+      if (statusFilter === 'suspended' && u.status !== 'suspended') return false;
       if (q) {
         return (
           u.name.toLowerCase().includes(q) ||
@@ -141,15 +165,22 @@ export function SuperAdminView({
         address: newAddress,
         phone: newPhone,
         plan: newPlan,
+        licenseType: newLicenseType,
         ownerEmail: newOwnerEmail,
       });
-      onNotify('success', `Barbearia "${newName}" provisionada no Firestore.`);
+      onNotify(
+        'success',
+        newLicenseType === 'trial'
+          ? `Barbearia "${newName}" cadastrada com teste grátis de 20 dias.`
+          : `Barbearia "${newName}" provisionada no Firestore.`
+      );
       setShowCreateModal(false);
       setNewName('');
       setNewSlug('');
       setNewCity('');
       setNewAddress('');
       setNewPhone('');
+      setNewLicenseType('trial');
       setNewOwnerEmail('');
       onUnitsChanged();
       await loadOverview();
@@ -182,6 +213,40 @@ export function SuperAdminView({
       await loadOverview();
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Falha ao alterar plano.');
+    }
+  };
+
+  const openLicenseModal = (unit: AdminBarbershopUnit) => {
+    setLicenseModalTarget(unit);
+    setLicensePlanInput(unit.requestedPlan ?? unit.plan);
+  };
+
+  const handleLicenseAction = async (
+    action: 'activate_rental' | 'activate_lifetime' | 'start_trial' | 'expire_trial_now'
+  ) => {
+    if (!licenseModalTarget) return;
+    setSavingLicense(true);
+    try {
+      await updateUnitAsAdmin(licenseModalTarget.id, {
+        plan: action === 'activate_rental' ? licensePlanInput : undefined,
+        licenseAction: action,
+      });
+      const label =
+        action === 'activate_rental'
+          ? `Aluguel (${licensePlanInput}) liberado para ${licenseModalTarget.name}.`
+          : action === 'activate_lifetime'
+            ? `Compra Vitalícia (${formatBRL(LIFETIME_PRICE_BRL)}) liberada para ${licenseModalTarget.name}.`
+            : action === 'start_trial'
+              ? `Teste grátis de 20 dias iniciado para ${licenseModalTarget.name}.`
+              : `Teste de ${licenseModalTarget.name} expirado e bloqueado automaticamente.`;
+      onNotify('success', label);
+      setLicenseModalTarget(null);
+      onUnitsChanged();
+      await loadOverview();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Erro ao atualizar licença.');
+    } finally {
+      setSavingLicense(false);
     }
   };
 
@@ -256,15 +321,17 @@ export function SuperAdminView({
 
   if (loading || !data) {
     return (
-      <div className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-6">
-        <p className="text-sm text-zinc-400">Carregando controle SaaS...</p>
+      <div className="min-h-screen text-zinc-100 flex items-center justify-center p-6">
+        <p className="text-sm text-zinc-300 bg-zinc-900/80 backdrop-blur-sm border border-zinc-800 px-5 py-3 rounded-xl">
+          Carregando controle SaaS...
+        </p>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen flex bg-zinc-950 text-zinc-100">
-      <aside className="hidden lg:flex w-60 shrink-0 flex-col border-r border-zinc-800 bg-zinc-950">
+    <div className="min-h-screen flex text-zinc-100">
+      <aside className="hidden lg:flex w-60 shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950/80 backdrop-blur-md">
         <div className="h-16 px-6 flex items-center border-b border-zinc-800">
           <span className="text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0">
             Hub<span className="text-amber-500">Barber</span>
@@ -298,7 +365,7 @@ export function SuperAdminView({
       </aside>
 
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="h-16 border-b border-zinc-800 bg-zinc-950/90 backdrop-blur px-6 flex items-center justify-between gap-4 sticky top-0 z-20">
+        <header className="h-16 border-b border-zinc-800/80 bg-zinc-950/80 backdrop-blur-md px-6 flex items-center justify-between gap-4 sticky top-0 z-20">
           <div className="flex items-center gap-2 text-sm min-w-0">
             <span className="font-bold text-white lg:hidden mr-2">HubBarber</span>
             <span className="text-zinc-400 hidden sm:inline">Plataforma SaaS</span>
@@ -327,7 +394,7 @@ export function SuperAdminView({
         </header>
 
         <main className="flex-1 p-6 space-y-6 max-w-6xl w-full mx-auto">
-          <section className="grid grid-cols-2 lg:grid-cols-4 border border-zinc-800 rounded-xl bg-zinc-900/50 divide-y lg:divide-y-0 lg:divide-x divide-zinc-800">
+          <section className="grid grid-cols-2 lg:grid-cols-5 border border-zinc-800/90 rounded-xl bg-zinc-900/75 backdrop-blur-sm divide-y lg:divide-y-0 lg:divide-x divide-zinc-800">
             <div className="p-4 sm:p-5">
               <p className="text-xs text-zinc-400">Unidades Ativas</p>
               <p className="text-2xl font-semibold text-white font-mono tabular-nums mt-1">
@@ -335,31 +402,38 @@ export function SuperAdminView({
               </p>
             </div>
             <div className="p-4 sm:p-5">
-              <p className="text-xs text-zinc-400">MRR Recorrente</p>
+              <p className="text-xs text-zinc-400">MRR (Aluguel)</p>
               <p className="text-2xl font-semibold text-emerald-400 font-mono tabular-nums mt-1">
                 {formatBRL(data.metrics.mrr)}
               </p>
             </div>
             <div className="p-4 sm:p-5">
-              <p className="text-xs text-zinc-400">Agendamentos Totais</p>
-              <p className="text-2xl font-semibold text-white font-mono tabular-nums mt-1">
-                {data.metrics.totalAppointments}
+              <p className="text-xs text-zinc-400">Compra Vitalícia</p>
+              <p className="text-2xl font-semibold text-amber-400 font-mono tabular-nums mt-1">
+                {formatBRL(data.metrics.lifetimeRevenue)}
+              </p>
+            </div>
+            <div className="p-4 sm:p-5">
+              <p className="text-xs text-zinc-400">Testes Expirados</p>
+              <p className="text-2xl font-semibold text-red-400 font-mono tabular-nums mt-1">
+                {data.metrics.expiredTrialUnits}
               </p>
             </div>
             <div className="p-4 sm:p-5">
               <p className="text-xs text-zinc-400">GMV Concluído</p>
-              <p className="text-2xl font-semibold text-amber-400 font-mono tabular-nums mt-1">
+              <p className="text-2xl font-semibold text-white font-mono tabular-nums mt-1">
                 {formatBRL(data.metrics.platformGmv)}
               </p>
             </div>
           </section>
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-1 p-1 bg-zinc-900 border border-zinc-800 rounded-lg self-start">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-zinc-900/85 backdrop-blur-sm border border-zinc-800 rounded-lg self-start">
               {(
                 [
                   { id: 'all', label: 'Todas' },
                   { id: 'active', label: 'Ativas' },
+                  { id: 'expired', label: 'Teste Expirado' },
                   { id: 'suspended', label: 'Suspensas' },
                 ] as const
               ).map((f) => (
@@ -385,13 +459,13 @@ export function SuperAdminView({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Buscar por nome, slug ou cidade..."
-                className="w-full bg-zinc-900 border border-zinc-800 rounded-lg pl-9 pr-3 py-2 text-xs text-white placeholder:text-zinc-500 focus:border-amber-500 focus:outline-none"
+                className="w-full bg-zinc-900/85 backdrop-blur-sm border border-zinc-800 rounded-lg pl-9 pr-3 py-2 text-xs text-white placeholder:text-zinc-500 focus:border-amber-500 focus:outline-none"
               />
             </div>
           </div>
 
           {filteredUnits.length === 0 ? (
-            <div className="border border-zinc-800 rounded-xl bg-zinc-900/40 p-10 text-center space-y-3">
+            <div className="border border-zinc-800/90 rounded-xl bg-zinc-900/75 backdrop-blur-sm p-10 text-center space-y-3">
               <p className="text-sm text-zinc-300">Nenhuma unidade encontrada.</p>
               <button
                 type="button"
@@ -402,37 +476,52 @@ export function SuperAdminView({
               </button>
             </div>
           ) : (
-            <div className="border border-zinc-800 rounded-xl bg-zinc-900/40 overflow-x-auto">
+            <div className="border border-zinc-800/90 rounded-xl bg-zinc-900/75 backdrop-blur-sm overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-zinc-800 text-xs text-zinc-400">
                     <th className="py-3 px-4 font-medium">Barbearia / Slug</th>
                     <th className="py-3 px-4 font-medium">Plano</th>
-                    <th className="py-3 px-4 font-medium text-right">Mensalidade</th>
+                    <th className="py-3 px-4 font-medium text-right">Cobrança</th>
                     <th className="py-3 px-4 font-medium text-right">Reservas</th>
                     <th className="py-3 px-4 font-medium text-right">Receita</th>
-                    <th className="py-3 px-4 font-medium">Status</th>
+                    <th className="py-3 px-4 font-medium">Licença & Status</th>
                     <th className="py-3 px-4 font-medium text-right">Ações</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-800/80 text-xs">
-                  {filteredUnits.map((unit) => (
+                  {filteredUnits.map((unit) => {
+                    const expired = unit.status === 'active' && isUnitTrialExpired(unit);
+                    const daysLeft = getTrialDaysRemaining(unit);
+
+                    return (
                     <tr key={unit.id} className="hover:bg-zinc-900/60">
                       <td className="py-3 px-4">
                         <p className="font-semibold text-zinc-100">{unit.name}</p>
                         <p className="text-zinc-500 font-mono">
                           {unit.id} · {unit.city}
-                          {unit.ownerEmail
-                            ? ` · Dono autorizado: ${unit.ownerEmail}${unit.ownerUid ? ' (Ativo)' : ' (Pendente 1º login)'}`
-                            : ' · Bloqueada (sem e-mail de dono)'}
+                          {!unit.ownerEmail
+                            ? ' · Bloqueada (sem e-mail cadastrado pelo Admin Geral)'
+                            : unit.ownerUid
+                              ? ` · Autenticado no Firebase Auth: ${unit.ownerEmail}`
+                              : ` · E-mail autorizado: ${unit.ownerEmail} (Aguardando 1º login no Firebase Auth)`}
                         </p>
+                        {unit.requestedLicenseType && (
+                          <p className="text-amber-400 font-medium mt-0.5">
+                            Solicitação:{' '}
+                            {unit.requestedLicenseType === 'lifetime'
+                              ? `Compra Vitalícia (${formatBRL(LIFETIME_PRICE_BRL)})`
+                              : `Aluguel — ${unit.requestedPlan ?? unit.plan}`}
+                          </p>
+                        )}
                       </td>
                       <td className="py-3 px-4">
                         <select
                           aria-label={`Plano de ${unit.name}`}
                           value={unit.plan}
+                          disabled={unit.licenseType === 'lifetime'}
                           onChange={(e) => handleChangePlan(unit, e.target.value as SaaSPlan)}
-                          className="bg-zinc-950 border border-zinc-800 rounded-md px-2 py-1 text-xs text-zinc-200 focus:border-amber-500 focus:outline-none"
+                          className="bg-zinc-950 border border-zinc-800 rounded-md px-2 py-1 text-xs text-zinc-200 focus:border-amber-500 focus:outline-none disabled:opacity-50"
                         >
                           <option value="Starter">Starter</option>
                           <option value="Pro">Pro</option>
@@ -440,7 +529,11 @@ export function SuperAdminView({
                         </select>
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums text-zinc-200 whitespace-nowrap">
-                        {formatBRL(unit.monthlyFee)}
+                        {unit.licenseType === 'lifetime'
+                          ? `${formatBRL(unit.lifetimePaidAmount || LIFETIME_PRICE_BRL)} (Vitalícia)`
+                          : unit.licenseType === 'trial'
+                            ? `${formatBRL(0)} (Teste)`
+                            : `${formatBRL(unit.monthlyFee)}/mês`}
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums text-zinc-300">
                         {unit.appointmentsCount}
@@ -449,19 +542,43 @@ export function SuperAdminView({
                         {formatBRL(unit.completedRevenue)}
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
-                        {unit.status === 'active' ? (
-                          <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            Ativa
-                          </span>
-                        ) : (
+                        {unit.status === 'suspended' ? (
                           <span className="inline-flex items-center gap-1.5 text-red-400 font-medium">
                             <PauseCircle className="w-3.5 h-3.5" />
                             Suspensa
                           </span>
+                        ) : expired ? (
+                          <span className="inline-flex items-center gap-1.5 text-red-400 font-medium">
+                            <Lock className="w-3.5 h-3.5" />
+                            Expirada (Bloqueada)
+                          </span>
+                        ) : unit.licenseType === 'trial' ? (
+                          <span className="inline-flex items-center gap-1.5 text-amber-400 font-medium">
+                            <Clock className="w-3.5 h-3.5" />
+                            Teste Grátis · {daysLeft}d
+                          </span>
+                        ) : unit.licenseType === 'lifetime' ? (
+                          <span className="inline-flex items-center gap-1.5 text-amber-300 font-medium">
+                            <Crown className="w-3.5 h-3.5" />
+                            Vitalícia
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Aluguel Ativo
+                          </span>
                         )}
                       </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
+                      <td className="py-3 px-4 text-right whitespace-nowrap space-x-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openLicenseModal(unit)}
+                          title="Gerenciar teste grátis, Aluguel ou Compra Vitalícia"
+                          className="px-2.5 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 font-medium inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          <span>Licença</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => openOwnerModal(unit)}
@@ -469,7 +586,7 @@ export function SuperAdminView({
                           className="px-2.5 py-1 rounded-md bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 font-medium inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Mail className="w-3.5 h-3.5" />
-                          <span>{unit.ownerEmail ? 'Alterar Dono' : 'Autorizar Dono'}</span>
+                          <span>{unit.ownerEmail ? 'Dono' : 'Autorizar'}</span>
                         </button>
                         <button
                           type="button"
@@ -496,7 +613,8 @@ export function SuperAdminView({
                         </button>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -592,29 +710,53 @@ export function SuperAdminView({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs text-zinc-400 mb-1">Plano Contratado</label>
+                <label className="block text-xs text-zinc-400 mb-1">Licença Inicial</label>
                 <select
-                  value={newPlan}
-                  onChange={(e) => setNewPlan(e.target.value as SaaSPlan)}
+                  value={newLicenseType}
+                  onChange={(e) => setNewLicenseType(e.target.value as LicenseType)}
                   className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-sm text-white focus:border-amber-500 focus:outline-none"
                 >
-                  <option value="Starter">Starter — R$ 99/mês</option>
-                  <option value="Pro">Pro — R$ 189/mês</option>
-                  <option value="Enterprise">Enterprise — R$ 349/mês</option>
+                  <option value="trial">Teste Grátis — 20 dias (padrão)</option>
+                  <option value="rental">Aluguel (Mensalidade imediata)</option>
+                  <option value="lifetime">Compra Vitalícia — R$ 4.000,00</option>
                 </select>
               </div>
               <div>
                 <label className="block text-xs text-zinc-400 mb-1">
-                  E-mail Google do Dono (somente ele terá acesso)
+                  {newLicenseType === 'lifetime' ? 'Valor Compra Vitalícia' : 'Plano de Referência (Aluguel)'}
                 </label>
-                <input
-                  type="email"
-                  value={newOwnerEmail}
-                  onChange={(e) => setNewOwnerEmail(e.target.value)}
-                  placeholder="dono@gmail.com"
-                  className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-sm text-white focus:border-amber-500 focus:outline-none"
-                />
+                {newLicenseType === 'lifetime' ? (
+                  <div className="w-full bg-zinc-950 border border-amber-500/40 rounded-lg px-3 py-2 text-sm text-amber-400 font-mono">
+                    {formatBRL(LIFETIME_PRICE_BRL)} (único)
+                  </div>
+                ) : (
+                  <select
+                    value={newPlan}
+                    onChange={(e) => setNewPlan(e.target.value as SaaSPlan)}
+                    className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-sm text-white focus:border-amber-500 focus:outline-none"
+                  >
+                    <option value="Starter">Starter — R$ 99/mês</option>
+                    <option value="Pro">Pro — R$ 189/mês</option>
+                    <option value="Enterprise">Enterprise — R$ 349/mês</option>
+                  </select>
+                )}
               </div>
+            </div>
+
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">
+                E-mail Google do Dono (obrigatório para liberar login)
+              </label>
+              <input
+                type="email"
+                value={newOwnerEmail}
+                onChange={(e) => setNewOwnerEmail(e.target.value)}
+                placeholder="dono@gmail.com"
+                className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-sm text-white focus:border-amber-500 focus:outline-none"
+              />
+              <p className="text-[11px] text-zinc-500 mt-1 leading-relaxed">
+                Sem este e-mail cadastrado, a barbearia fica bloqueada. No primeiro login com Google, o e-mail verificado é salvo e vinculado no Firebase Authentication.
+              </p>
             </div>
 
             <div className="flex justify-end gap-3 pt-2">
@@ -634,6 +776,108 @@ export function SuperAdminView({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Modal: Gerenciar Licença (Teste 20d / Aluguel / Compra Vitalícia) */}
+      {licenseModalTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-zinc-900 border border-zinc-800 rounded-xl max-w-lg w-full p-6 space-y-5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-semibold text-white">Gerenciar Licença da Unidade</h3>
+                <p className="text-xs text-zinc-400 mt-0.5">{licenseModalTarget.name}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLicenseModalTarget(null)}
+                className="text-zinc-500 hover:text-zinc-200 p-1 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3.5 text-xs space-y-1">
+              <p className="text-zinc-400">
+                Status atual:{' '}
+                <strong className="text-white">
+                  {licenseModalTarget.licenseType === 'lifetime'
+                    ? `Compra Vitalícia (${formatBRL(LIFETIME_PRICE_BRL)})`
+                    : licenseModalTarget.licenseType === 'rental'
+                      ? `Aluguel Ativo (${licenseModalTarget.plan} · ${formatBRL(licenseModalTarget.monthlyFee)}/mês)`
+                      : isUnitTrialExpired(licenseModalTarget)
+                        ? 'Teste Grátis de 20 dias EXPIRADO (Bloqueado)'
+                        : `Teste Grátis (${getTrialDaysRemaining(licenseModalTarget)} dia(s) restante(s))`}
+                </strong>
+              </p>
+              {licenseModalTarget.requestedLicenseType && (
+                <p className="text-amber-400 font-medium">
+                  Solicitação do barbeiro:{' '}
+                  {licenseModalTarget.requestedLicenseType === 'lifetime'
+                    ? `Compra Vitalícia (${formatBRL(LIFETIME_PRICE_BRL)})`
+                    : `Aluguel (${licenseModalTarget.requestedPlan ?? licenseModalTarget.plan})`}
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-2.5">
+              <label className="block text-xs text-zinc-300">Plano para liberação de Aluguel</label>
+              <div className="flex gap-2">
+                <select
+                  value={licensePlanInput}
+                  onChange={(e) => setLicensePlanInput(e.target.value as SaaSPlan)}
+                  className="flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                >
+                  <option value="Starter">Starter — R$ 99/mês</option>
+                  <option value="Pro">Pro — R$ 189/mês</option>
+                  <option value="Enterprise">Enterprise — R$ 349/mês</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={savingLicense}
+                  onClick={() => handleLicenseAction('activate_rental')}
+                  className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  Liberar Aluguel ({formatBRL(planMonthlyFee(licensePlanInput))})
+                </button>
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-zinc-800 space-y-2.5">
+              <button
+                type="button"
+                disabled={savingLicense}
+                onClick={() => handleLicenseAction('activate_lifetime')}
+                className="w-full py-2.5 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                <Crown className="w-4 h-4" />
+                <span>Liberar Compra Vitalícia ({formatBRL(LIFETIME_PRICE_BRL)})</span>
+              </button>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={savingLicense}
+                  onClick={() => handleLicenseAction('start_trial')}
+                  className="py-2 px-3 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium cursor-pointer disabled:opacity-50"
+                >
+                  Iniciar Teste 20 Dias
+                </button>
+                <button
+                  type="button"
+                  disabled={savingLicense}
+                  onClick={() => handleLicenseAction('expire_trial_now')}
+                  className="py-2 px-3 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-400 text-xs font-medium cursor-pointer disabled:opacity-50"
+                >
+                  Expirar Teste Agora
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
@@ -663,7 +907,7 @@ export function SuperAdminView({
             </div>
 
             <p className="text-xs text-zinc-400 leading-relaxed">
-              Somente a conta Google informada abaixo poderá acessar o painel administrativo desta barbearia. Ao alterar o e-mail, qualquer acesso anterior é revogado imediatamente.
+              Sem um e-mail cadastrado aqui pelo Admin Geral, ninguém entra no painel desta barbearia. O e-mail autorizado é salvo na lista de acesso e validado/gravado no Firebase Authentication no login Google do proprietário. Ao alterar ou revogar o e-mail, qualquer acesso anterior é bloqueado imediatamente.
             </p>
 
             <div>

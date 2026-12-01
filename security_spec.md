@@ -6,6 +6,9 @@
 3. **Immutable Ownership & Timestamps**: `id`, `unitId`, `createdAt`, and `clientUid` cannot be forged or overwritten post-creation; `createdAt == request.time` and `updatedAt == request.time` are enforced server-side.
 4. **Terminal State Locking**: Once an appointment transitions to `completed`, `cancelled`, or `no_show`, only Super Admin can override it. Clients can only cancel their own `confirmed` appointment.
 5. **Loyalty Integrity**: Clients cannot self-award loyalty points (`points == 0` on create; only unit owners or Super Admin can increment points). Clients may only deduct `loyaltyTarget` points to redeem a free cut when `points >= loyaltyTarget`.
+6. **Trial & License Enforcement**: Newly provisioned units start with a 20-day free trial (`licenseType: 'trial'`, `trialEndsAt`). Once `request.time > trialEndsAt`, operational reads/writes for appointments, slots, services, barbers, promotions, and unit config are automatically blocked until Super Admin activates `'rental'` (Aluguel) or `'lifetime'` (Compra Vitalícia R$ 4.000,00). Unit owners can only submit `requestedLicenseType` / `requestedPlan` / `requestedAt` and can never self-activate `licenseType`.
+7. **Strict Barbershop Allowlist**: A barbershop owner can only authenticate and claim/access a unit when the Super Admin has explicitly registered their verified Google e-mail in `/unitAccess/{unitId}` (`ownerAuthorized: true`). Revoking or changing `ownerEmail` immediately clears `ownerUid` and `unitOwnerUid` across the unit and its subcollections.
+8. **Non-PII Email Lookup Index**: `/unitEmailIndex/{emailHash}` maps SHA-256 hashes of normalized owner emails to bounded `unitIds` arrays (`<= 20`) with `allow list: if isAdmin()`, allowing single-document automatic barbershop lookup on the login form without exposing owner emails to unauthenticated users.
 
 ## Dirty Dozen Adversarial Payloads (Expected: PERMISSION_DENIED)
 1. Unauthenticated write to `/units/barbearia-vikings`.

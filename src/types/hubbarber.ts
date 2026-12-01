@@ -2,7 +2,12 @@ export type UserRole = 'client' | 'barber' | 'superadmin';
 
 export type SaaSPlan = 'Starter' | 'Pro' | 'Enterprise';
 
+export type LicenseType = 'trial' | 'rental' | 'lifetime';
+
 export type UnitStatus = 'active' | 'suspended';
+
+export const TRIAL_DAYS = 20;
+export const LIFETIME_PRICE_BRL = 4000;
 
 export type ServiceCategory = 'Cabelo' | 'Barba' | 'Combo' | 'Tratamento';
 
@@ -23,6 +28,13 @@ export interface PublicBarbershopUnit {
   heroImage: string;
   ownerUid?: string | null;
   ownerEmail?: string | null;
+  ownerAuthorized?: boolean;
+  licenseType: LicenseType;
+  trialEndsAt: string | null;
+  lifetimePaidAmount: number;
+  requestedLicenseType?: 'rental' | 'lifetime' | null;
+  requestedPlan?: SaaSPlan | null;
+  requestedAt?: string | null;
 }
 
 export interface AdminBarbershopUnit extends PublicBarbershopUnit {

@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { signInWithPopup } from 'firebase/auth';
+import { signInWithPopup, signOut } from 'firebase/auth';
 import {
+  AlertTriangle,
   ArrowRight,
   KeyRound,
   Lock,
+  Mail,
   Megaphone,
   QrCode,
   ShieldCheck,
@@ -13,8 +15,11 @@ import {
 import { auth, googleProvider } from '../firebase';
 import {
   authenticateBarbershopOwner,
+  findUnitsByOwnerEmail,
+  getTrialDaysRemaining,
   getUnitById,
   isAdminEmail,
+  isUnitTrialExpired,
   listActivePromotions,
   loginExistingClient,
   registerClientViaQr,
@@ -22,7 +27,6 @@ import {
 } from '../lib/firestoreRepo';
 import type { AuthSession, PublicBarbershopUnit, UnitPromotion, UserRole } from '../types/hubbarber';
 import { maskPhoneInput } from '../lib/api';
-import { ImageWithFallback } from './ImageWithFallback';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface PortalEntryViewProps {
@@ -62,6 +66,10 @@ export function PortalEntryView({
   const [submittingClientReg, setSubmittingClientReg] = useState(false);
 
   // Barber owner state
+  const [barberEmail, setBarberEmail] = useState<string>('');
+  const [searchingBarberEmail, setSearchingBarberEmail] = useState(false);
+  const [emailMatchedUnits, setEmailMatchedUnits] = useState<PublicBarbershopUnit[]>([]);
+  const [emailLookupStatus, setEmailLookupStatus] = useState<'idle' | 'found' | 'not_found'>('idle');
   const [barberUnitId, setBarberUnitId] = useState<string>('barbearia-vikings');
   const [checkedUnit, setCheckedUnit] = useState<PublicBarbershopUnit | null>(null);
   const [checkingBarberStatus, setCheckingBarberStatus] = useState(false);
@@ -104,6 +112,54 @@ export function PortalEntryView({
       cancelled = true;
     };
   }, [qrUnitId]);
+
+  useEffect(() => {
+    if (qrUnitId || activeTab !== 'barber') return;
+    const clean = barberEmail.trim().toLowerCase();
+    if (!clean || !clean.includes('@') || clean.length < 5) {
+      setEmailMatchedUnits([]);
+      setEmailLookupStatus('idle');
+      setSearchingBarberEmail(false);
+      return;
+    }
+
+    let cancelled = false;
+    setSearchingBarberEmail(true);
+    const timer = window.setTimeout(() => {
+      findUnitsByOwnerEmail(clean)
+        .then((matched) => {
+          if (cancelled) return;
+          setEmailMatchedUnits(matched);
+          if (matched.length > 0) {
+            setEmailLookupStatus('found');
+            setBarberUnitId((prev) =>
+              matched.some((u) => u.id === prev) ? prev : matched[0].id
+            );
+            setCheckedUnit((prev) =>
+              prev && matched.some((u) => u.id === prev.id) ? prev : matched[0]
+            );
+          } else {
+            setEmailLookupStatus('not_found');
+            setBarberUnitId('');
+            setCheckedUnit(null);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setEmailMatchedUnits([]);
+            setEmailLookupStatus('not_found');
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setSearchingBarberEmail(false);
+        });
+    }, 220);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [qrUnitId, activeTab, barberEmail]);
 
   useEffect(() => {
     if (qrUnitId || activeTab !== 'barber') return;
@@ -207,15 +263,60 @@ export function PortalEntryView({
 
   const handleBarberGoogleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    const slug = barberUnitId.trim().toLowerCase();
+    const typedEmail = barberEmail.trim().toLowerCase();
+    let slug = barberUnitId.trim().toLowerCase();
+
+    if (!slug && typedEmail && typedEmail.includes('@')) {
+      const matched = await findUnitsByOwnerEmail(typedEmail);
+      if (matched.length > 0) {
+        slug = matched[0].id;
+        setBarberUnitId(slug);
+      }
+    }
+
     if (!slug) {
-      onNotify('error', 'Informe o ID da barbearia.');
+      onNotify(
+        'error',
+        typedEmail
+          ? 'Nenhuma barbearia autorizada encontrada para o e-mail informado.'
+          : 'Informe o e-mail ou o ID da barbearia.'
+      );
       return;
     }
 
     setSubmittingBarber(true);
     try {
+      const targetUnit = checkedUnit && checkedUnit.id === slug ? checkedUnit : await getUnitById(slug);
+      if (!targetUnit) {
+        onNotify('error', 'Barbearia não encontrada. Verifique o ID (slug) informado.');
+        return;
+      }
+      if (targetUnit.status === 'suspended') {
+        onNotify('error', 'Esta unidade está suspensa pelo Admin Geral.');
+        return;
+      }
+      if (!targetUnit.ownerAuthorized) {
+        onNotify(
+          'error',
+          'Acesso bloqueado: esta barbearia ainda não possui e-mail autorizado pelo Admin Geral.'
+        );
+        return;
+      }
+
       const cred = await signInWithPopup(auth, googleProvider);
+      if (!cred.user.emailVerified || !cred.user.email) {
+        await signOut(auth).catch(() => undefined);
+        throw new Error('Conta Google sem e-mail verificado no Firebase Authentication.');
+      }
+
+      const googleEmail = cred.user.email.trim().toLowerCase();
+      if (typedEmail && googleEmail !== typedEmail) {
+        await signOut(auth).catch(() => undefined);
+        throw new Error(
+          `A conta Google selecionada (${googleEmail}) não corresponde ao e-mail informado (${typedEmail}).`
+        );
+      }
+
       if (isAdminEmail(cred.user.email)) {
         const seeded = await seedFirestoreIfEmpty(cred.user);
         if (seeded) {
@@ -227,6 +328,7 @@ export function PortalEntryView({
       onNotify('success', `Painel de ${session.unitName} liberado.`);
       onAuthenticated(session);
     } catch (err) {
+      await signOut(auth).catch(() => undefined);
       onNotify('error', err instanceof Error ? err.message : 'Falha ao autenticar barbearia.');
     } finally {
       setSubmittingBarber(false);
@@ -237,7 +339,8 @@ export function PortalEntryView({
     setSubmittingAdmin(true);
     try {
       const cred = await signInWithPopup(auth, googleProvider);
-      if (!isAdminEmail(cred.user.email)) {
+      if (!cred.user.emailVerified || !isAdminEmail(cred.user.email)) {
+        await signOut(auth).catch(() => undefined);
         onNotify('error', 'Esta conta Google não possui permissão de Super Admin.');
         return;
       }
@@ -251,6 +354,7 @@ export function PortalEntryView({
         role: 'superadmin',
       });
     } catch (err) {
+      await signOut(auth).catch(() => undefined);
       onNotify('error', err instanceof Error ? err.message : 'Falha ao autenticar Super Admin.');
     } finally {
       setSubmittingAdmin(false);
@@ -258,9 +362,9 @@ export function PortalEntryView({
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-zinc-950 text-zinc-100">
+    <div className="min-h-screen flex flex-col text-zinc-100">
       {/* Top Bar: 3 zones */}
-      <header className="border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur sticky top-0 z-30">
+      <header className="border-b border-zinc-800/70 bg-zinc-950/75 backdrop-blur-md sticky top-0 z-30">
         <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
           <a
             href="#top"
@@ -293,35 +397,13 @@ export function PortalEntryView({
         </div>
       </header>
 
-      {/* Main 2-Column Hero Split */}
-      <main id="top" className="flex-1 max-w-7xl w-full mx-auto px-6 py-8 lg:py-12 grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-        {/* Left Institutional Hero Column */}
-        <section className="lg:col-span-7 flex flex-col justify-between gap-6">
-          <div className="relative flex-1 min-h-[340px] lg:min-h-[440px] rounded-xl overflow-hidden border border-zinc-800 bg-zinc-900">
-            <ImageWithFallback
-              src="/src/assets/images/barber_studio_hero_1795460941942.jpg"
-              alt="Interior moderno de barbearia com cadeiras de couro e iluminação quente"
-              fallbackLabel="HubBarber Studio"
-              className="w-full h-full object-cover"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/60 to-transparent" />
-            <div className="absolute inset-x-0 bottom-0 p-6 sm:p-8 space-y-3">
-              <p className="text-xs font-medium text-amber-400 tracking-wide">
-                Plataforma Multi-Unidades · Agendamento e Fidelidade
-              </p>
-              <h1 className="text-2xl sm:text-4xl font-bold text-white leading-tight max-w-2xl [text-wrap:balance]">
-                Agendamento preciso e gestão SaaS para barbearias de alto padrão
-              </h1>
-              <p className="text-sm sm:text-base text-zinc-300 max-w-xl leading-relaxed">
-                Acesso exclusivo via QR Code da sua barbearia. Controle de horários em tempo real, promoções rotativas e cartão fidelidade integrado.
-              </p>
-            </div>
-          </div>
-        </section>
-
-        {/* Right Restricted Login / QR Onboarding Card */}
-        <section ref={authCardRef} id="auth-card" className="lg:col-span-5 flex flex-col justify-center">
-          <div className="bg-zinc-900/85 border border-zinc-800 rounded-xl p-6 sm:p-8 space-y-6">
+      {/* Main Centered Login + Compact Institutional Summary Below */}
+      <main
+        id="top"
+        className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-12 flex flex-col items-center justify-center"
+      >
+        <div ref={authCardRef} id="auth-card" className="w-full max-w-lg flex flex-col gap-4">
+          <section className="bg-zinc-950/75 backdrop-blur-md border border-zinc-800/90 rounded-xl p-6 sm:p-8 space-y-6 shadow-2xl">
             {qrUnit ? (
               /* ==================== MODO QRCODE EXCLUSIVO ==================== */
               <>
@@ -337,6 +419,18 @@ export function PortalEntryView({
                   </div>
                 </div>
 
+                {isUnitTrialExpired(qrUnit) ? (
+                  <div className="p-4 rounded-lg bg-red-500/10 border border-red-500/30 space-y-2.5">
+                    <div className="flex items-center gap-2 text-red-400 text-xs font-semibold">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>Período de teste encerrado</span>
+                    </div>
+                    <p className="text-xs text-zinc-300 leading-relaxed">
+                      O teste grátis de 20 dias desta barbearia foi concluído e o agendamento está temporariamente bloqueado até a contratação do Aluguel ou Compra Vitalícia.
+                    </p>
+                  </div>
+                ) : (
+                  <>
                 {unitPromotions.length > 0 && (
                   <div className="border border-amber-500/30 bg-amber-500/5 rounded-lg p-3.5 flex items-start gap-3">
                     <Megaphone className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
@@ -480,6 +574,8 @@ export function PortalEntryView({
                     </button>
                   </div>
                 )}
+                  </>
+                )}
 
                 <div className="pt-3 border-t border-zinc-800 flex items-center justify-between text-xs text-zinc-500">
                   <button
@@ -590,62 +686,143 @@ export function PortalEntryView({
                 {/* 2. BARBEARIA */}
                 {activeTab === 'barber' && (
                   <form onSubmit={handleBarberGoogleLogin} className="space-y-4">
-                    <div>
-                      <label htmlFor="barber-unit-select" className="block text-xs font-medium text-zinc-300 mb-1.5">
-                        Unidade Cadastrada
-                      </label>
-                      <select
-                        id="barber-unit-select"
-                        value={units.some((u) => u.id === barberUnitId) ? barberUnitId : ''}
-                        onChange={(e) => {
-                          if (e.target.value) setBarberUnitId(e.target.value);
-                        }}
-                        className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3.5 py-2.5 text-sm text-white focus:border-amber-500 focus:outline-none mb-2"
-                      >
-                        <option value="">Selecionar da lista ou digitar slug abaixo</option>
-                        {units.map((u) => (
-                          <option key={u.id} value={u.id}>
-                            {u.name} ({u.id})
-                          </option>
-                        ))}
-                      </select>
-                      <label htmlFor="barber-unit-id" className="block text-xs font-medium text-zinc-300 mb-1.5">
-                        ID da Barbearia (Slug)
-                      </label>
-                      <input
-                        id="barber-unit-id"
-                        type="text"
-                        required
-                        value={barberUnitId}
-                        onChange={(e) => setBarberUnitId(e.target.value.toLowerCase())}
-                        placeholder="ex: barbearia-vikings"
-                        className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3.5 py-2.5 text-sm text-white font-mono placeholder:text-zinc-600 focus:border-amber-500 focus:outline-none"
-                      />
+                    <div className="space-y-3">
+                      <div>
+                        <label htmlFor="barber-owner-email" className="block text-xs font-medium text-zinc-300 mb-1.5">
+                          E-mail (busca automática da barbearia)
+                        </label>
+                        <div className="relative">
+                          <Mail className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            id="barber-owner-email"
+                            type="email"
+                            value={barberEmail}
+                            onChange={(e) => setBarberEmail(e.target.value)}
+                            placeholder="ex: seuemail@gmail.com"
+                            className="w-full bg-zinc-950 border border-zinc-800 rounded-lg pl-9 pr-3.5 py-2.5 text-sm text-white placeholder:text-zinc-600 focus:border-amber-500 focus:outline-none"
+                          />
+                        </div>
+                        {searchingBarberEmail ? (
+                          <p className="text-[11px] text-zinc-400 mt-1">
+                            Buscando barbearia cadastrada para este e-mail...
+                          </p>
+                        ) : emailLookupStatus === 'found' && emailMatchedUnits.length === 1 ? (
+                          <p className="text-[11px] text-emerald-400 mt-1">
+                            Localizada automaticamente: {emailMatchedUnits[0].name} ({emailMatchedUnits[0].id})
+                          </p>
+                        ) : emailLookupStatus === 'found' && emailMatchedUnits.length > 1 ? (
+                          <p className="text-[11px] text-emerald-400 mt-1">
+                            {emailMatchedUnits.length} barbearias localizadas para este e-mail.
+                          </p>
+                        ) : emailLookupStatus === 'not_found' ? (
+                          <p className="text-[11px] text-red-400 mt-1">
+                            Nenhuma barbearia autorizada encontrada para este e-mail.
+                          </p>
+                        ) : null}
+                      </div>
+
+                      <div>
+                        <label htmlFor="barber-unit-select" className="block text-xs font-medium text-zinc-300 mb-1.5">
+                          Unidade Cadastrada
+                        </label>
+                        <select
+                          id="barber-unit-select"
+                          value={
+                            (emailMatchedUnits.length > 0 ? emailMatchedUnits : units).some(
+                              (u) => u.id === barberUnitId
+                            )
+                              ? barberUnitId
+                              : ''
+                          }
+                          onChange={(e) => {
+                            if (e.target.value) setBarberUnitId(e.target.value);
+                          }}
+                          className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3.5 py-2.5 text-sm text-white focus:border-amber-500 focus:outline-none"
+                        >
+                          <option value="">Selecionar da lista ou digitar slug abaixo</option>
+                          {(emailMatchedUnits.length > 0 ? emailMatchedUnits : units).map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.name} ({u.id})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label htmlFor="barber-unit-id" className="block text-xs font-medium text-zinc-300 mb-1.5">
+                          ID da Barbearia (Slug)
+                        </label>
+                        <input
+                          id="barber-unit-id"
+                          type="text"
+                          required
+                          value={barberUnitId}
+                          onChange={(e) => setBarberUnitId(e.target.value.toLowerCase())}
+                          placeholder="ex: barbearia-vikings"
+                          className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3.5 py-2.5 text-sm text-white font-mono placeholder:text-zinc-600 focus:border-amber-500 focus:outline-none"
+                        />
+                      </div>
                     </div>
 
-                    {checkingBarberStatus ? (
+                    {checkingBarberStatus || searchingBarberEmail ? (
                       <p className="text-xs text-zinc-400">Verificando status da unidade...</p>
+                    ) : barberEmail.trim().length > 0 && emailLookupStatus === 'not_found' ? (
+                      <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30">
+                        <p className="text-xs text-red-300 leading-relaxed font-medium">
+                          Acesso bloqueado: este e-mail não possui barbearia cadastrada pelo Admin Geral.
+                        </p>
+                      </div>
                     ) : units.length === 0 ? (
                       <p className="text-xs text-amber-400 leading-relaxed">
                         Nenhuma unidade no banco ainda. Entre no Super Admin uma vez para inicializar as barbearias ou cadastrar a primeira unidade.
                       </p>
                     ) : !checkedUnit ? (
-                      <p className="text-xs text-red-400">Unidade não encontrada. Confira o slug ou cadastre via Super Admin.</p>
+                      <p className="text-xs text-red-400">Unidade não encontrada. Confira o e-mail, o slug ou cadastre via Super Admin.</p>
                     ) : checkedUnit.status === 'suspended' ? (
                       <p className="text-xs text-red-400">Esta unidade está suspensa pelo Super Admin.</p>
+                    ) : !checkedUnit.ownerAuthorized ? (
+                      <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30">
+                        <p className="text-xs text-red-300 leading-relaxed font-medium">
+                          Acesso bloqueado: o Admin Geral ainda não cadastrou um e-mail autorizado para esta barbearia.
+                        </p>
+                      </div>
+                    ) : isUnitTrialExpired(checkedUnit) ? (
+                      <p className="text-xs text-amber-400 leading-relaxed">
+                        O teste grátis de 20 dias de <strong>{checkedUnit.name}</strong> expirou e o sistema foi bloqueado. Entre com o Google autorizado para solicitar Aluguel ou Compra Vitalícia (R$ 4.000,00).
+                      </p>
                     ) : !checkedUnit.ownerUid ? (
                       <p className="text-xs text-amber-400 leading-relaxed">
-                        Acesso restrito para <strong>{checkedUnit.name}</strong>: somente o e-mail Google previamente cadastrado pelo Super Admin tem permissão para entrar.
+                        Acesso restrito para <strong>{checkedUnit.name}</strong>
+                        {checkedUnit.licenseType === 'trial'
+                          ? ` (Teste grátis: ${getTrialDaysRemaining(checkedUnit)} dia(s) restante(s))`
+                          : checkedUnit.licenseType === 'lifetime'
+                            ? ' (Compra Vitalícia ativa)'
+                            : ' (Aluguel ativo)'}
+                        : somente o e-mail Google previamente cadastrado pelo Admin Geral tem permissão para entrar e vincular a conta no Firebase Authentication.
                       </p>
                     ) : (
                       <p className="text-xs text-zinc-400 leading-relaxed">
-                        Unidade vinculada. Entre com a conta Google autorizada pelo Super Admin para gerenciar esta barbearia.
+                        Unidade vinculada no Firebase Authentication
+                        {checkedUnit.licenseType === 'trial'
+                          ? ` · Teste grátis ativo (${getTrialDaysRemaining(checkedUnit)} dia(s) restante(s)).`
+                          : checkedUnit.licenseType === 'lifetime'
+                            ? ' · Licença Compra Vitalícia ativa.'
+                            : ' · Assinatura Aluguel ativa.'}{' '}
+                        Entre com a conta Google autorizada pelo Admin Geral.
                       </p>
                     )}
 
                     <button
                       type="submit"
-                      disabled={submittingBarber || (checkedUnit !== null && checkedUnit.status === 'suspended')}
+                      disabled={
+                        submittingBarber ||
+                        checkingBarberStatus ||
+                        searchingBarberEmail ||
+                        (barberEmail.trim().length > 0 && emailLookupStatus !== 'found') ||
+                        !checkedUnit ||
+                        checkedUnit.status === 'suspended' ||
+                        !checkedUnit.ownerAuthorized
+                      }
                       className="w-full py-3 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                     >
                       <KeyRound className="w-4 h-4" />
@@ -673,8 +850,21 @@ export function PortalEntryView({
                 )}
               </>
             )}
-          </div>
-        </section>
+          </section>
+
+          {/* Compact Institutional Block Below Login Card */}
+          <section className="rounded-xl border border-amber-500/20 bg-zinc-950/65 backdrop-blur-md px-5 py-4 text-center space-y-1.5 shadow-lg">
+            <p className="text-[11px] font-medium text-amber-400 tracking-wide">
+              Plataforma Multi-Unidades · Agendamento e Fidelidade
+            </p>
+            <h1 className="text-sm sm:text-base font-semibold text-white leading-snug [text-wrap:balance]">
+              Agendamento preciso e gestão SaaS para barbearias de alto padrão
+            </h1>
+            <p className="text-xs text-zinc-300 leading-relaxed">
+              Acesso exclusivo via QR Code da sua barbearia. Controle de horários em tempo real, promoções rotativas e cartão fidelidade integrado.
+            </p>
+          </section>
+        </div>
       </main>
     </div>
   );

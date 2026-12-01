@@ -5,6 +5,8 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Crown,
+  Lock,
   LogOut,
   Megaphone,
   Plus,
@@ -12,6 +14,7 @@ import {
   Scissors,
   Search,
   Settings,
+  Sparkles,
   Trash2,
   Users,
   X,
@@ -26,23 +29,29 @@ import {
   deleteBarberAsOwner,
   deletePromotionAsOwner,
   deleteServiceAsBarber,
+  getTrialDaysRemaining,
+  isUnitTrialExpired,
   loadBarberDashboardData,
+  planMonthlyFee,
+  requestUnitLicenseAsOwner,
   toggleBarberActiveAsOwner,
   togglePromotionActiveAsOwner,
   toggleServiceActiveAsBarber,
   updateAppointmentStatusAsBarber,
   updateUnitConfigAsOwner,
 } from '../lib/firestoreRepo';
-import type {
-  Appointment,
-  AppointmentStatus,
-  AuthSession,
-  BarberProfile,
-  LoyaltyRecord,
-  PublicBarbershopUnit,
-  ServiceCategory,
-  ServiceItem,
-  UnitPromotion,
+import {
+  LIFETIME_PRICE_BRL,
+  type Appointment,
+  type AppointmentStatus,
+  type AuthSession,
+  type BarberProfile,
+  type LoyaltyRecord,
+  type PublicBarbershopUnit,
+  type SaaSPlan,
+  type ServiceCategory,
+  type ServiceItem,
+  type UnitPromotion,
 } from '../types/hubbarber';
 import {
   formatBRL,
@@ -58,7 +67,7 @@ import { QrCodeModal } from './QrCodeModal';
 
 interface BarberPanelViewProps {
   session: AuthSession;
-  onLogout: () => void;
+  onLogout: () => void | Promise<void>;
   onNotify: (tone: 'success' | 'error' | 'info', message: string) => void;
 }
 
@@ -131,12 +140,16 @@ export function BarberPanelView({ session, onLogout, onNotify }: BarberPanelView
   } | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
+  const [selectedRentalPlan, setSelectedRentalPlan] = useState<SaaSPlan>('Pro');
+  const [requestingLicense, setRequestingLicense] = useState(false);
+  const [showLicenseModal, setShowLicenseModal] = useState(false);
 
   const loadDashboard = useCallback(async () => {
     if (!session.unitId) return;
     try {
       const res = await loadBarberDashboardData(session.unitId, session.uid, session.email);
       setData(res);
+      setSelectedRentalPlan(res.unit.requestedPlan ?? res.unit.plan);
       setWalkInServiceId((prev) => prev || res.services.find((s) => s.active)?.id || '');
       setWalkInBarberId((prev) => prev || res.barbers.find((b) => b.active)?.id || '');
       setCfgName(res.unit.name);
@@ -147,11 +160,19 @@ export function BarberPanelView({ session, onLogout, onNotify }: BarberPanelView
       setCfgCloseHour(res.unit.closeHour);
       setCfgLoyaltyTarget(String(res.unit.loyaltyTarget));
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Erro ao carregar painel.');
+      const message = err instanceof Error ? err.message : 'Erro ao carregar painel.';
+      onNotify('error', message);
+      if (
+        message.includes('Acesso bloqueado') ||
+        message.includes('permission-denied') ||
+        message.includes('Missing or insufficient permissions')
+      ) {
+        await onLogout();
+      }
     } finally {
       setLoading(false);
     }
-  }, [session.unitId, session.uid, session.email, onNotify]);
+  }, [session.unitId, session.uid, session.email, onNotify, onLogout]);
 
   useEffect(() => {
     void loadDashboard();
@@ -370,10 +391,183 @@ export function BarberPanelView({ session, onLogout, onNotify }: BarberPanelView
     }
   };
 
+  const handleRequestLicense = async (licenseType: 'rental' | 'lifetime') => {
+    if (!session.unitId) return;
+    setRequestingLicense(true);
+    try {
+      await requestUnitLicenseAsOwner(
+        session.unitId,
+        licenseType,
+        licenseType === 'rental' ? selectedRentalPlan : undefined
+      );
+      onNotify(
+        'success',
+        licenseType === 'lifetime'
+          ? 'Solicitação de Compra Vitalícia (R$ 4.000,00) enviada ao Super Admin.'
+          : `Solicitação de Aluguel (${selectedRentalPlan}) enviada ao Super Admin.`
+      );
+      setShowLicenseModal(false);
+      await loadDashboard();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Erro ao enviar solicitação de licença.');
+    } finally {
+      setRequestingLicense(false);
+    }
+  };
+
   if (loading || !data) {
     return (
-      <div className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-6">
-        <p className="text-sm text-zinc-400">Carregando painel da barbearia...</p>
+      <div className="min-h-screen text-zinc-100 flex items-center justify-center p-6">
+        <p className="text-sm text-zinc-300 bg-zinc-900/80 backdrop-blur-sm border border-zinc-800 px-5 py-3 rounded-xl">
+          Carregando painel da barbearia...
+        </p>
+      </div>
+    );
+  }
+
+  const trialExpired = isUnitTrialExpired(data.unit);
+  const trialDaysLeft = getTrialDaysRemaining(data.unit);
+
+  if (trialExpired) {
+    return (
+      <div className="min-h-screen flex flex-col text-zinc-100">
+        <header className="h-16 border-b border-zinc-800/80 bg-zinc-950/80 backdrop-blur-md px-6 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0">
+              Hub<span className="text-amber-500">Barber</span>
+            </span>
+            <span className="text-zinc-600 hidden sm:inline">/</span>
+            <span className="text-sm text-zinc-300 truncate hidden sm:inline">{data.unit.name}</span>
+          </div>
+          <button
+            type="button"
+            onClick={onLogout}
+            className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-200 transition-colors cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5 text-amber-400" />
+            <span>Sair do Painel</span>
+          </button>
+        </header>
+
+        <main className="flex-1 max-w-4xl w-full mx-auto px-6 py-10 space-y-6">
+          <section className="rounded-xl border border-red-500/30 bg-red-500/10 p-6 space-y-3">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-xl bg-red-500/20 border border-red-500/30 flex items-center justify-center text-red-400 shrink-0">
+                <Lock className="w-5 h-5" />
+              </div>
+              <div>
+                <h1 className="text-lg font-bold text-white">
+                  Teste Grátis de 20 Dias Encerrado — Acesso Bloqueado
+                </h1>
+                <p className="text-xs text-zinc-300 mt-0.5">
+                  O período de avaliação de <strong>{data.unit.name}</strong> foi concluído em{' '}
+                  {data.unit.trialEndsAt ? formatDateShortBR(data.unit.trialEndsAt) : 'hoje'}.
+                </p>
+              </div>
+            </div>
+            <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
+              Para desbloquear sua agenda, catálogo e portal dos clientes automaticamente, escolha abaixo entre contratar o{' '}
+              <strong className="text-white">Aluguel</strong> mensal ou adquirir o aplicativo definitivo via{' '}
+              <strong className="text-amber-400">Compra Vitalícia ({formatBRL(LIFETIME_PRICE_BRL)})</strong>.
+            </p>
+          </section>
+
+          {data.unit.requestedLicenseType && (
+            <section className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 flex items-start gap-3">
+              <Clock className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+              <div className="text-xs space-y-1">
+                <p className="font-semibold text-amber-300">
+                  Solicitação enviada:{' '}
+                  {data.unit.requestedLicenseType === 'lifetime'
+                    ? `Compra Vitalícia (${formatBRL(LIFETIME_PRICE_BRL)})`
+                    : `Aluguel — Plano ${data.unit.requestedPlan ?? data.unit.plan} (${formatBRL(
+                        planMonthlyFee(data.unit.requestedPlan ?? data.unit.plan)
+                      )}/mês)`}
+                </p>
+                <p className="text-zinc-300">
+                  Assim que o pagamento for confirmado pelo Super Admin, o painel e o QR Code dos clientes serão liberados automaticamente.
+                </p>
+              </div>
+            </section>
+          )}
+
+          <section className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 backdrop-blur-sm p-6 flex flex-col justify-between space-y-5">
+              <div className="space-y-3">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Assinatura Recorrente
+                </span>
+                <h2 className="text-xl font-bold text-white">Aluguel Mensal</h2>
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  Mantenha sua barbearia ativa sem investimento inicial alto, com atualizações e suporte contínuos.
+                </p>
+
+                <div className="pt-2">
+                  <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+                    Escolha o Plano de Aluguel
+                  </label>
+                  <select
+                    value={selectedRentalPlan}
+                    onChange={(e) => setSelectedRentalPlan(e.target.value as SaaSPlan)}
+                    className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3.5 py-2.5 text-sm text-white focus:border-amber-500 focus:outline-none"
+                  >
+                    <option value="Starter">Starter — R$ 99,00 / mês</option>
+                    <option value="Pro">Pro — R$ 189,00 / mês</option>
+                    <option value="Enterprise">Enterprise — R$ 349,00 / mês</option>
+                  </select>
+                </div>
+
+                <div className="pt-1">
+                  <p className="text-2xl font-bold text-white font-mono tabular-nums">
+                    {formatBRL(planMonthlyFee(selectedRentalPlan))}
+                    <span className="text-xs font-sans font-normal text-zinc-400"> / mês</span>
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={requestingLicense}
+                onClick={() => handleRequestLicense('rental')}
+                className="w-full py-3 px-4 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-sm transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {requestingLicense ? 'Enviando...' : 'Solicitar Compra Aluguel'}
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-amber-500/50 bg-zinc-900/80 backdrop-blur-sm p-6 flex flex-col justify-between space-y-5">
+              <div className="space-y-3">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-400">
+                  <Crown className="w-3.5 h-3.5" />
+                  Licença Definitiva
+                </span>
+                <h2 className="text-xl font-bold text-white">Compra Vitalícia</h2>
+                <p className="text-xs text-zinc-300 leading-relaxed">
+                  Adquira a licença definitiva do app para sua barbearia com pagamento único e zero mensalidades de aluguel.
+                </p>
+
+                <div className="pt-3">
+                  <p className="text-3xl font-bold text-amber-400 font-mono tabular-nums">
+                    {formatBRL(LIFETIME_PRICE_BRL)}
+                  </p>
+                  <p className="text-xs text-zinc-400 mt-1">Pagamento único · Sem mensalidade recorrente</p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={requestingLicense}
+                onClick={() => handleRequestLicense('lifetime')}
+                className="w-full py-3 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-sm transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {requestingLicense
+                  ? 'Enviando...'
+                  : `Optar pela Compra Vitalícia (${formatBRL(LIFETIME_PRICE_BRL)})`}
+              </button>
+            </div>
+          </section>
+        </main>
       </div>
     );
   }
@@ -399,8 +593,8 @@ export function BarberPanelView({ session, onLogout, onNotify }: BarberPanelView
   const walkInSlots = generateTimeSlots(data.unit.openHour, data.unit.closeHour, data.unit.slotIntervalMinutes);
 
   return (
-    <div className="min-h-screen flex bg-zinc-950 text-zinc-100">
-      <aside className="hidden lg:flex w-60 shrink-0 flex-col border-r border-zinc-800 bg-zinc-950">
+    <div className="min-h-screen flex text-zinc-100">
+      <aside className="hidden lg:flex w-60 shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950/80 backdrop-blur-md">
         <div className="h-16 px-6 flex items-center border-b border-zinc-800">
           <span className="text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0">
             Hub<span className="text-amber-500">Barber</span>
@@ -432,7 +626,13 @@ export function BarberPanelView({ session, onLogout, onNotify }: BarberPanelView
         <div className="p-4 border-t border-zinc-800 space-y-3">
           <div className="text-xs">
             <p className="font-semibold text-zinc-200 truncate">{data.unit.name}</p>
-            <p className="text-zinc-500 mt-0.5">Plano {data.unit.plan} · {data.unit.city}</p>
+            <p className="text-zinc-500 mt-0.5">
+              {data.unit.licenseType === 'lifetime'
+                ? 'Compra Vitalícia · Sem mensalidade'
+                : data.unit.licenseType === 'trial'
+                  ? `Teste Grátis · ${trialDaysLeft}d restante(s)`
+                  : `Aluguel · Plano ${data.unit.plan}`}
+            </p>
           </div>
           <button
             type="button"
@@ -446,7 +646,7 @@ export function BarberPanelView({ session, onLogout, onNotify }: BarberPanelView
       </aside>
 
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="h-16 border-b border-zinc-800 bg-zinc-950/90 backdrop-blur px-6 flex items-center justify-between gap-4 sticky top-0 z-20">
+        <header className="h-16 border-b border-zinc-800/80 bg-zinc-950/80 backdrop-blur-md px-6 flex items-center justify-between gap-4 sticky top-0 z-20">
           <div className="flex items-center gap-2 text-sm min-w-0">
             <span className="font-bold text-white lg:hidden mr-2">HubBarber</span>
             <span className="text-zinc-400 hidden sm:inline truncate">{data.unit.name}</span>
@@ -482,7 +682,7 @@ export function BarberPanelView({ session, onLogout, onNotify }: BarberPanelView
           </div>
         </header>
 
-        <div className="lg:hidden border-b border-zinc-800 px-4 py-2 flex items-center gap-1 overflow-x-auto bg-zinc-950">
+        <div className="lg:hidden border-b border-zinc-800/80 px-4 py-2 flex items-center gap-1 overflow-x-auto bg-zinc-950/80 backdrop-blur-md">
           {navItems.map((item) => (
             <button
               key={item.id}
@@ -498,7 +698,39 @@ export function BarberPanelView({ session, onLogout, onNotify }: BarberPanelView
         </div>
 
         <main className="flex-1 p-6 space-y-6 max-w-6xl w-full mx-auto">
-          <section className="grid grid-cols-2 lg:grid-cols-4 border border-zinc-800 rounded-xl bg-zinc-900/50 divide-y lg:divide-y-0 lg:divide-x divide-zinc-800">
+          {data.unit.licenseType === 'trial' && (
+            <section className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start sm:items-center gap-3">
+                <Clock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+                <div className="text-xs">
+                  <p className="font-semibold text-amber-300">
+                    Teste Grátis de 20 dias ativo — restam {trialDaysLeft} dia(s)
+                  </p>
+                  <p className="text-zinc-300 mt-0.5">
+                    Após o término do teste, a unidade será bloqueada automaticamente até a compra do Aluguel ou Compra Vitalícia ({formatBRL(LIFETIME_PRICE_BRL)}).
+                    {data.unit.requestedLicenseType && (
+                      <span className="text-amber-300 font-medium">
+                        {' '}
+                        · Solicitação pendente:{' '}
+                        {data.unit.requestedLicenseType === 'lifetime'
+                          ? 'Compra Vitalícia'
+                          : `Aluguel (${data.unit.requestedPlan ?? data.unit.plan})`}
+                      </span>
+                    )}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLicenseModal(true)}
+                className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Aluguel ou Vitalícia
+              </button>
+            </section>
+          )}
+
+          <section className="grid grid-cols-2 lg:grid-cols-4 border border-zinc-800/90 rounded-xl bg-zinc-900/75 backdrop-blur-sm divide-y lg:divide-y-0 lg:divide-x divide-zinc-800">
             <div className="p-4 sm:p-5">
               <p className="text-xs text-zinc-400">Agendamentos Hoje</p>
               <p className="text-2xl font-semibold text-white font-mono tabular-nums mt-1">{kpis.todayCount}</p>
@@ -595,7 +827,7 @@ export function BarberPanelView({ session, onLogout, onNotify }: BarberPanelView
               </div>
 
               {filteredAppointments.length === 0 ? (
-                <div className="border border-zinc-800 rounded-xl bg-zinc-900/40 p-10 text-center space-y-3">
+                <div className="border border-zinc-800/90 rounded-xl bg-zinc-900/75 backdrop-blur-sm p-10 text-center space-y-3">
                   <p className="text-sm text-zinc-300 font-medium">Nenhum agendamento encontrado para este filtro.</p>
                   <button
                     type="button"
@@ -606,7 +838,7 @@ export function BarberPanelView({ session, onLogout, onNotify }: BarberPanelView
                   </button>
                 </div>
               ) : (
-                <div className="border border-zinc-800 rounded-xl bg-zinc-900/40 overflow-x-auto">
+                <div className="border border-zinc-800/90 rounded-xl bg-zinc-900/75 backdrop-blur-sm overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="border-b border-zinc-800 text-xs text-zinc-400">
@@ -698,7 +930,7 @@ export function BarberPanelView({ session, onLogout, onNotify }: BarberPanelView
             <section className="space-y-6">
               <form
                 onSubmit={handleCreateService}
-                className="border border-zinc-800 rounded-xl bg-zinc-900/50 p-5 grid grid-cols-1 sm:grid-cols-5 gap-3 items-end"
+                className="border border-zinc-800/90 rounded-xl bg-zinc-900/75 backdrop-blur-sm p-5 grid grid-cols-1 sm:grid-cols-5 gap-3 items-end"
               >
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-zinc-300 mb-1.5">Nome do Serviço</label>
@@ -760,7 +992,7 @@ export function BarberPanelView({ session, onLogout, onNotify }: BarberPanelView
                 </button>
               </form>
 
-              <div className="border border-zinc-800 rounded-xl bg-zinc-900/40 overflow-x-auto">
+              <div className="border border-zinc-800/90 rounded-xl bg-zinc-900/75 backdrop-blur-sm overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-zinc-800 text-xs text-zinc-400">
@@ -829,7 +1061,7 @@ export function BarberPanelView({ session, onLogout, onNotify }: BarberPanelView
             <section className="space-y-6">
               <form
                 onSubmit={handleCreateBarber}
-                className="border border-zinc-800 rounded-xl bg-zinc-900/50 p-5 grid grid-cols-1 sm:grid-cols-4 gap-3 items-end"
+                className="border border-zinc-800/90 rounded-xl bg-zinc-900/75 backdrop-blur-sm p-5 grid grid-cols-1 sm:grid-cols-4 gap-3 items-end"
               >
                 <div>
                   <label className="block text-xs font-medium text-zinc-300 mb-1.5">Nome do Barbeiro</label>
@@ -878,7 +1110,7 @@ export function BarberPanelView({ session, onLogout, onNotify }: BarberPanelView
                 {data.barbers.map((barber) => (
                   <div
                     key={barber.id}
-                    className="border border-zinc-800 rounded-xl bg-zinc-900/50 p-5 flex flex-col justify-between gap-4"
+                    className="border border-zinc-800/90 rounded-xl bg-zinc-900/75 backdrop-blur-sm p-5 flex flex-col justify-between gap-4"
                   >
                     <div className="flex items-center gap-3.5">
                       <ImageWithFallback
@@ -934,11 +1166,11 @@ export function BarberPanelView({ session, onLogout, onNotify }: BarberPanelView
           {activeTab === 'fidelidade' && (
             <section className="space-y-4">
               {data.loyalty.length === 0 ? (
-                <div className="border border-zinc-800 rounded-xl bg-zinc-900/40 p-10 text-center text-sm text-zinc-400">
+                <div className="border border-zinc-800/90 rounded-xl bg-zinc-900/75 backdrop-blur-sm p-10 text-center text-sm text-zinc-300">
                   Nenhum cliente acumulou pontos de fidelidade ainda. Conclua agendamentos para pontuar automaticamente.
                 </div>
               ) : (
-                <div className="border border-zinc-800 rounded-xl bg-zinc-900/40 overflow-x-auto">
+                <div className="border border-zinc-800/90 rounded-xl bg-zinc-900/75 backdrop-blur-sm overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="border-b border-zinc-800 text-xs text-zinc-400">
@@ -1016,7 +1248,7 @@ export function BarberPanelView({ session, onLogout, onNotify }: BarberPanelView
             <section className="space-y-6">
               <form
                 onSubmit={handleCreatePromotion}
-                className="border border-zinc-800 rounded-xl bg-zinc-900/50 p-5 space-y-4"
+                className="border border-zinc-800/90 rounded-xl bg-zinc-900/75 backdrop-blur-sm p-5 space-y-4"
               >
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
@@ -1070,11 +1302,11 @@ export function BarberPanelView({ session, onLogout, onNotify }: BarberPanelView
               </form>
 
               {data.promotions.length === 0 ? (
-                <div className="border border-zinc-800 rounded-xl bg-zinc-900/40 p-10 text-center text-sm text-zinc-400">
+                <div className="border border-zinc-800/90 rounded-xl bg-zinc-900/75 backdrop-blur-sm p-10 text-center text-sm text-zinc-300">
                   Nenhum aviso ou promoção cadastrado para esta unidade.
                 </div>
               ) : (
-                <div className="border border-zinc-800 rounded-xl bg-zinc-900/40 divide-y divide-zinc-800/80">
+                <div className="border border-zinc-800/90 rounded-xl bg-zinc-900/75 backdrop-blur-sm divide-y divide-zinc-800/80">
                   {data.promotions.map((promo) => (
                     <div
                       key={promo.id}
@@ -1133,7 +1365,7 @@ export function BarberPanelView({ session, onLogout, onNotify }: BarberPanelView
             <section className="max-w-2xl">
               <form
                 onSubmit={handleSaveConfig}
-                className="border border-zinc-800 rounded-xl bg-zinc-900/50 p-6 space-y-4"
+                className="border border-zinc-800/90 rounded-xl bg-zinc-900/75 backdrop-blur-sm p-6 space-y-4"
               >
                 <h2 className="text-base font-semibold text-white">Dados da Barbearia</h2>
 
@@ -1218,11 +1450,32 @@ export function BarberPanelView({ session, onLogout, onNotify }: BarberPanelView
                   </div>
                 </div>
 
-                <div className="pt-3 border-t border-zinc-800">
+                <div className="pt-3 border-t border-zinc-800 space-y-2">
                   <p className="text-xs text-zinc-400">
                     Conta Google proprietária vinculada:{' '}
                     <span className="text-zinc-200 font-mono">{data.unit.ownerEmail ?? session.email}</span>
                   </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-zinc-400">
+                      Licença atual:{' '}
+                      <strong className="text-white">
+                        {data.unit.licenseType === 'lifetime'
+                          ? `Compra Vitalícia (${formatBRL(LIFETIME_PRICE_BRL)} · Sem mensalidade)`
+                          : data.unit.licenseType === 'trial'
+                            ? `Teste Grátis 20 dias (${trialDaysLeft}d restante(s))`
+                            : `Aluguel Mensal — Plano ${data.unit.plan} (${formatBRL(planMonthlyFee(data.unit.plan))}/mês)`}
+                      </strong>
+                    </span>
+                    {data.unit.licenseType !== 'lifetime' && (
+                      <button
+                        type="button"
+                        onClick={() => setShowLicenseModal(true)}
+                        className="text-amber-400 hover:text-amber-300 font-semibold cursor-pointer"
+                      >
+                        Alterar / Optar pela Compra Vitalícia
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="pt-2">
@@ -1366,6 +1619,86 @@ export function BarberPanelView({ session, onLogout, onNotify }: BarberPanelView
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {showLicenseModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-zinc-900 border border-zinc-800 rounded-xl max-w-2xl w-full p-6 space-y-5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-semibold text-white">Contratar Licença — Aluguel ou Vitalícia</h3>
+                <p className="text-xs text-zinc-400 mt-0.5">{data.unit.name}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLicenseModal(false)}
+                className="text-zinc-500 hover:text-zinc-200 p-1 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-4 flex flex-col justify-between space-y-4">
+                <div className="space-y-2.5">
+                  <p className="text-xs font-semibold text-emerald-400">Assinatura Recorrente</p>
+                  <h4 className="text-base font-bold text-white">Aluguel Mensal</h4>
+                  <select
+                    value={selectedRentalPlan}
+                    onChange={(e) => setSelectedRentalPlan(e.target.value as SaaSPlan)}
+                    className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                  >
+                    <option value="Starter">Starter — R$ 99,00/mês</option>
+                    <option value="Pro">Pro — R$ 189,00/mês</option>
+                    <option value="Enterprise">Enterprise — R$ 349,00/mês</option>
+                  </select>
+                  <p className="text-lg font-bold text-white font-mono tabular-nums">
+                    {formatBRL(planMonthlyFee(selectedRentalPlan))}
+                    <span className="text-xs font-sans font-normal text-zinc-400">/mês</span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={requestingLicense}
+                  onClick={() => handleRequestLicense('rental')}
+                  className="w-full py-2.5 px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {requestingLicense ? 'Enviando...' : 'Solicitar Compra Aluguel'}
+                </button>
+              </div>
+
+              <div className="rounded-xl border border-amber-500/50 bg-amber-500/5 p-4 flex flex-col justify-between space-y-4">
+                <div className="space-y-2.5">
+                  <p className="text-xs font-semibold text-amber-400 inline-flex items-center gap-1">
+                    <Crown className="w-3.5 h-3.5" />
+                    Licença Definitiva
+                  </p>
+                  <h4 className="text-base font-bold text-white">Compra Vitalícia</h4>
+                  <p className="text-xs text-zinc-300 leading-relaxed">
+                    Adquira o aplicativo de forma definitiva para sua barbearia, sem mensalidades.
+                  </p>
+                  <p className="text-xl font-bold text-amber-400 font-mono tabular-nums">
+                    {formatBRL(LIFETIME_PRICE_BRL)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={requestingLicense}
+                  onClick={() => handleRequestLicense('lifetime')}
+                  className="w-full py-2.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {requestingLicense
+                    ? 'Enviando...'
+                    : `Optar pela Compra Vitalícia (${formatBRL(LIFETIME_PRICE_BRL)})`}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

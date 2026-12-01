@@ -31,6 +31,10 @@ service cloud.firestore {
       return id is string && id.size() >= 3 && id.size() <= 50 && id.matches('^[a-z0-9][a-z0-9-]{1,48}[a-z0-9]$');
     }
 
+    function isValidEmailHash(h) {
+      return h is string && h.size() == 64 && h.matches('^[a-f0-9]{64}$');
+    }
+
     function isSignedIn() {
       return request.auth != null;
     }
@@ -44,21 +48,36 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerifiedSignedIn() && request.auth.token.email == 'enikersom2020@gmail.com';
+      return isVerifiedSignedIn() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'enikersom2020@gmail.com';
     }
 
     function isAdmin() {
       return isBootstrappedAdmin();
     }
 
+    function isUnitLicenseActive(unitData) {
+      return unitData.status == 'active' && (
+        (!('licenseType' in unitData) && request.time <= unitData.createdAt + duration.value(20, 'd')) ||
+        unitData.licenseType == 'rental' ||
+        unitData.licenseType == 'lifetime' ||
+        (unitData.licenseType == 'trial' &&
+          ('trialEndsAt' in unitData) &&
+          unitData.trialEndsAt is timestamp &&
+          request.time <= unitData.trialEndsAt)
+      );
+    }
+
     function isUnitOwner(unitId) {
       return isVerifiedSignedIn() &&
+        request.auth.token.email is string &&
         exists(/databases/$(database)/documents/units/$(unitId)) &&
-        get(/databases/$(database)/documents/units/$(unitId)).data.status == 'active' &&
+        isUnitLicenseActive(get(/databases/$(database)/documents/units/$(unitId)).data) &&
         get(/databases/$(database)/documents/units/$(unitId)).data.ownerUid == request.auth.uid &&
         exists(/databases/$(database)/documents/unitAccess/$(unitId)) &&
         get(/databases/$(database)/documents/unitAccess/$(unitId)).data.ownerUid == request.auth.uid &&
-        get(/databases/$(database)/documents/unitAccess/$(unitId)).data.ownerEmail == request.auth.token.email;
+        get(/databases/$(database)/documents/unitAccess/$(unitId)).data.ownerEmail.lower() == request.auth.token.email.lower();
     }
 
     function isValidTimeStr(t) {
@@ -75,6 +94,10 @@ service cloud.firestore {
 
     function isNullableString(data, field, maxLen) {
       return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isNullableTimestamp(data, field) {
+      return !(field in data) || data[field] == null || data[field] is timestamp;
     }
 
     // =========================================================================
@@ -116,6 +139,19 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidUnitEmailIndex(data, emailHash) {
+      return data.keys().hasAll(['emailHash', 'unitIds', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['emailHash', 'unitIds', 'createdAt', 'updatedAt']) &&
+        data.emailHash == emailHash &&
+        isValidEmailHash(data.emailHash) &&
+        data.unitIds is list &&
+        data.unitIds.size() >= 1 &&
+        data.unitIds.size() <= 20 &&
+        isValidUnitSlug(data.unitIds[0]) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidUnit(data, unitId) {
       return data.keys().hasAll([
           'id', 'name', 'city', 'address', 'phone', 'plan', 'monthlyFee', 'status',
@@ -125,7 +161,9 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'name', 'city', 'address', 'phone', 'plan', 'monthlyFee', 'status',
           'loyaltyTarget', 'openHour', 'closeHour', 'slotIntervalMinutes', 'heroImage',
-          'ownerUid', 'ownerEmail', 'createdAt', 'updatedAt'
+          'ownerUid', 'ownerEmail', 'ownerAuthorized', 'licenseType', 'trialEndsAt',
+          'lifetimePaidAmount', 'requestedLicenseType', 'requestedPlan', 'requestedAt',
+          'createdAt', 'updatedAt'
         ]) &&
         data.id == unitId &&
         isValidUnitSlug(data.id) &&
@@ -143,6 +181,13 @@ service cloud.firestore {
         data.heroImage is string && data.heroImage.size() >= 1 && data.heroImage.size() <= 300 &&
         isNullableString(data, 'ownerUid', 128) &&
         isNullableString(data, 'ownerEmail', 120) &&
+        (!('ownerAuthorized' in data) || data.ownerAuthorized is bool) &&
+        (!('licenseType' in data) || data.licenseType in ['trial', 'rental', 'lifetime']) &&
+        isNullableTimestamp(data, 'trialEndsAt') &&
+        (!('lifetimePaidAmount' in data) || (data.lifetimePaidAmount is number && data.lifetimePaidAmount >= 0 && data.lifetimePaidAmount <= 100000)) &&
+        (!('requestedLicenseType' in data) || data.requestedLicenseType == null || data.requestedLicenseType in ['rental', 'lifetime']) &&
+        (!('requestedPlan' in data) || data.requestedPlan == null || data.requestedPlan in ['Starter', 'Pro', 'Enterprise']) &&
+        isNullableTimestamp(data, 'requestedAt') &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -327,7 +372,8 @@ service cloud.firestore {
         isAdmin() ||
         (resource != null && (
           existing().ownerUid == request.auth.uid ||
-          existing().ownerEmail == request.auth.token.email
+          (request.auth.token.email is string &&
+            existing().ownerEmail.lower() == request.auth.token.email.lower())
         ))
       );
       allow list: if isAdmin();
@@ -345,14 +391,32 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           isAdmin() ||
           (
+            request.auth.token.email is string &&
             (!('ownerUid' in existing()) || existing().ownerUid == null) &&
-            existing().ownerEmail == request.auth.token.email &&
+            existing().ownerEmail.lower() == request.auth.token.email.lower() &&
             incoming().ownerUid == request.auth.uid &&
             incoming().ownerEmail == existing().ownerEmail &&
             incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'updatedAt'])
           )
         );
       allow delete: if isValidUnitSlug(unitId) && isAdmin();
+    }
+
+    match /unitEmailIndex/{emailHash} {
+      allow get: if isValidEmailHash(emailHash);
+      allow list: if isAdmin();
+      allow create: if isValidEmailHash(emailHash) &&
+        isAdmin() &&
+        isValidUnitEmailIndex(incoming(), emailHash) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidEmailHash(emailHash) &&
+        isAdmin() &&
+        isValidUnitEmailIndex(incoming(), emailHash) &&
+        incoming().emailHash == existing().emailHash &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidEmailHash(emailHash) && isAdmin();
     }
 
     match /units/{unitId} {
@@ -375,23 +439,39 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           isAdmin() ||
           (
+            request.auth.token.email is string &&
             existing().status == 'active' &&
             (!('ownerUid' in existing()) || existing().ownerUid == null) &&
             incoming().ownerUid == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'updatedAt']) &&
             exists(/databases/$(database)/documents/unitAccess/$(unitId)) &&
-            get(/databases/$(database)/documents/unitAccess/$(unitId)).data.ownerEmail == request.auth.token.email &&
+            get(/databases/$(database)/documents/unitAccess/$(unitId)).data.ownerEmail.lower() == request.auth.token.email.lower() &&
             getAfter(/databases/$(database)/documents/unitAccess/$(unitId)).data.ownerUid == request.auth.uid
           ) ||
           (
+            request.auth.token.email is string &&
+            isUnitLicenseActive(existing()) &&
+            existing().ownerUid == request.auth.uid &&
+            incoming().ownerUid == existing().ownerUid &&
+            exists(/databases/$(database)/documents/unitAccess/$(unitId)) &&
+            get(/databases/$(database)/documents/unitAccess/$(unitId)).data.ownerUid == request.auth.uid &&
+            get(/databases/$(database)/documents/unitAccess/$(unitId)).data.ownerEmail.lower() == request.auth.token.email.lower() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'city', 'address', 'phone', 'openHour', 'closeHour', 'loyaltyTarget', 'updatedAt'
+            ])
+          ) ||
+          (
+            request.auth.token.email is string &&
             existing().status == 'active' &&
             existing().ownerUid == request.auth.uid &&
             incoming().ownerUid == existing().ownerUid &&
             exists(/databases/$(database)/documents/unitAccess/$(unitId)) &&
             get(/databases/$(database)/documents/unitAccess/$(unitId)).data.ownerUid == request.auth.uid &&
-            get(/databases/$(database)/documents/unitAccess/$(unitId)).data.ownerEmail == request.auth.token.email &&
+            get(/databases/$(database)/documents/unitAccess/$(unitId)).data.ownerEmail.lower() == request.auth.token.email.lower() &&
+            incoming().requestedLicenseType in ['rental', 'lifetime'] &&
+            incoming().requestedAt == request.time &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'city', 'address', 'phone', 'openHour', 'closeHour', 'loyaltyTarget', 'updatedAt'
+              'requestedLicenseType', 'requestedPlan', 'requestedAt', 'updatedAt'
             ])
           )
         );
@@ -494,7 +574,7 @@ service cloud.firestore {
           isValidOccupiedSlot(incoming(), unitId, slotId) &&
           incoming().status == 'confirmed' &&
           exists(/databases/$(database)/documents/units/$(unitId)) &&
-          get(/databases/$(database)/documents/units/$(unitId)).data.status == 'active' &&
+          isUnitLicenseActive(get(/databases/$(database)/documents/units/$(unitId)).data) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time && (
             isAdmin() ||
@@ -515,7 +595,7 @@ service cloud.firestore {
             isAdmin() ||
             isUnitOwner(unitId) ||
             (existing().clientUid == request.auth.uid && incoming().status == 'cancelled' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
-            (existing().status == 'cancelled' && incoming().status == 'confirmed' && incoming().clientUid == request.auth.uid && incoming().unitOwnerUid == get(/databases/$(database)/documents/units/$(unitId)).data.ownerUid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'appointmentId', 'clientUid', 'unitOwnerUid', 'updatedAt']))
+            (existing().status == 'cancelled' && incoming().status == 'confirmed' && incoming().clientUid == request.auth.uid && isUnitLicenseActive(get(/databases/$(database)/documents/units/$(unitId)).data) && incoming().unitOwnerUid == get(/databases/$(database)/documents/units/$(unitId)).data.ownerUid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'appointmentId', 'clientUid', 'unitOwnerUid', 'updatedAt']))
           );
         allow delete: if isValidUnitSlug(unitId) && isValidId(slotId) && (isAdmin() || isUnitOwner(unitId));
       }
@@ -539,7 +619,7 @@ service cloud.firestore {
           isValidAppointment(incoming(), unitId, appointmentId) &&
           incoming().status == 'confirmed' &&
           exists(/databases/$(database)/documents/units/$(unitId)) &&
-          get(/databases/$(database)/documents/units/$(unitId)).data.status == 'active' &&
+          isUnitLicenseActive(get(/databases/$(database)/documents/units/$(unitId)).data) &&
           ((!('ownerUid' in get(/databases/$(database)/documents/units/$(unitId)).data) && incoming().unitOwnerUid == null) ||
             get(/databases/$(database)/documents/units/$(unitId)).data.ownerUid == incoming().unitOwnerUid) &&
           incoming().createdAt == request.time &&

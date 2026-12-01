@@ -13,22 +13,25 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
-import type {
-  AdminBarbershopUnit,
-  Appointment,
-  AppointmentStatus,
-  AuthSession,
-  BarberProfile,
-  LoyaltyRecord,
-  OccupiedSlot,
-  PublicBarbershopUnit,
-  SaaSPlan,
-  ServiceCategory,
-  ServiceItem,
-  UnitPromotion,
-  UnitStatus,
-  UserProfileDoc,
+import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  LIFETIME_PRICE_BRL,
+  TRIAL_DAYS,
+  type AdminBarbershopUnit,
+  type Appointment,
+  type AppointmentStatus,
+  type AuthSession,
+  type BarberProfile,
+  type LicenseType,
+  type LoyaltyRecord,
+  type OccupiedSlot,
+  type PublicBarbershopUnit,
+  type SaaSPlan,
+  type ServiceCategory,
+  type ServiceItem,
+  type UnitPromotion,
+  type UnitStatus,
+  type UserProfileDoc,
 } from '../types/hubbarber';
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'enikersom2020@gmail.com';
@@ -41,6 +44,33 @@ export function planMonthlyFee(plan: SaaSPlan): number {
   if (plan === 'Enterprise') return 349;
   if (plan === 'Pro') return 189;
   return 99;
+}
+
+export function isUnitTrialExpired(
+  unit: Pick<PublicBarbershopUnit, 'licenseType' | 'trialEndsAt'>
+): boolean {
+  if (unit.licenseType !== 'trial') return false;
+  if (!unit.trialEndsAt) return true;
+  const endsMs = new Date(unit.trialEndsAt).getTime();
+  if (Number.isNaN(endsMs)) return true;
+  return Date.now() > endsMs;
+}
+
+export function getTrialDaysRemaining(
+  unit: Pick<PublicBarbershopUnit, 'licenseType' | 'trialEndsAt'>
+): number {
+  if (unit.licenseType !== 'trial' || !unit.trialEndsAt) return 0;
+  const endsMs = new Date(unit.trialEndsAt).getTime();
+  if (Number.isNaN(endsMs)) return 0;
+  const diff = endsMs - Date.now();
+  if (diff <= 0) return 0;
+  return Math.ceil(diff / 86_400_000);
+}
+
+export function isUnitOperational(
+  unit: Pick<PublicBarbershopUnit, 'status' | 'licenseType' | 'trialEndsAt'>
+): boolean {
+  return unit.status === 'active' && !isUnitTrialExpired(unit);
 }
 
 function normalizePhone(raw: string): string {
@@ -71,10 +101,53 @@ function isPermissionError(err: unknown): boolean {
   return code === 'permission-denied' || msg.includes('Missing or insufficient permissions');
 }
 
+async function sha256Email(email: string): Promise<string> {
+  const normalized = email.trim().toLowerCase();
+  const data = new TextEncoder().encode(normalized);
+  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(hashBuffer), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 function mapUnitDoc(id: string, raw: Record<string, unknown>): AdminBarbershopUnit {
   const plan: SaaSPlan =
     raw.plan === 'Enterprise' || raw.plan === 'Pro' ? raw.plan : 'Starter';
   const status: UnitStatus = raw.status === 'suspended' ? 'suspended' : 'active';
+  const licenseType: LicenseType =
+    raw.licenseType === 'rental' || raw.licenseType === 'lifetime' || raw.licenseType === 'trial'
+      ? raw.licenseType
+      : 'trial';
+  const createdAt = toIsoString(raw.createdAt);
+  const trialEndsAt =
+    licenseType === 'trial'
+      ? raw.trialEndsAt instanceof Timestamp || typeof raw.trialEndsAt === 'string'
+        ? toIsoString(raw.trialEndsAt)
+        : new Date(new Date(createdAt).getTime() + TRIAL_DAYS * 86_400_000).toISOString()
+      : null;
+  const lifetimePaidAmount =
+    typeof raw.lifetimePaidAmount === 'number'
+      ? raw.lifetimePaidAmount
+      : licenseType === 'lifetime'
+        ? LIFETIME_PRICE_BRL
+        : 0;
+  const monthlyFee =
+    licenseType === 'lifetime'
+      ? 0
+      : typeof raw.monthlyFee === 'number'
+        ? raw.monthlyFee
+        : planMonthlyFee(plan);
+  const requestedLicenseType =
+    raw.requestedLicenseType === 'rental' || raw.requestedLicenseType === 'lifetime'
+      ? raw.requestedLicenseType
+      : null;
+  const requestedPlan: SaaSPlan | null =
+    raw.requestedPlan === 'Starter' || raw.requestedPlan === 'Pro' || raw.requestedPlan === 'Enterprise'
+      ? raw.requestedPlan
+      : null;
+  const requestedAt =
+    raw.requestedAt instanceof Timestamp || typeof raw.requestedAt === 'string'
+      ? toIsoString(raw.requestedAt)
+      : null;
+
   return {
     id,
     name: String(raw.name ?? ''),
@@ -82,7 +155,7 @@ function mapUnitDoc(id: string, raw: Record<string, unknown>): AdminBarbershopUn
     address: String(raw.address ?? ''),
     phone: String(raw.phone ?? ''),
     plan,
-    monthlyFee: typeof raw.monthlyFee === 'number' ? raw.monthlyFee : planMonthlyFee(plan),
+    monthlyFee,
     status,
     loyaltyTarget: typeof raw.loyaltyTarget === 'number' ? raw.loyaltyTarget : 10,
     openHour: String(raw.openHour ?? '09:00'),
@@ -91,10 +164,20 @@ function mapUnitDoc(id: string, raw: Record<string, unknown>): AdminBarbershopUn
     heroImage: String(raw.heroImage ?? '/src/assets/images/barber_studio_hero_1795460941942.jpg'),
     ownerUid: typeof raw.ownerUid === 'string' ? raw.ownerUid : null,
     ownerEmail: typeof raw.ownerEmail === 'string' ? raw.ownerEmail : null,
+    ownerAuthorized:
+      typeof raw.ownerAuthorized === 'boolean'
+        ? raw.ownerAuthorized
+        : typeof raw.ownerUid === 'string' && raw.ownerUid.length > 0,
+    licenseType,
+    trialEndsAt,
+    lifetimePaidAmount,
+    requestedLicenseType,
+    requestedPlan,
+    requestedAt,
     hasPasscode: typeof raw.ownerUid === 'string' && raw.ownerUid.length > 0,
     appointmentsCount: 0,
     completedRevenue: 0,
-    createdAt: toIsoString(raw.createdAt),
+    createdAt,
   };
 }
 
@@ -314,6 +397,7 @@ export async function seedFirestoreIfEmpty(user: User): Promise<boolean> {
     },
   ];
 
+  const trialEndsAt = Timestamp.fromMillis(Date.now() + TRIAL_DAYS * 86_400_000);
   for (const u of seedUnits) {
     batch.set(doc(db, 'units', u.id), {
       id: u.id,
@@ -331,6 +415,13 @@ export async function seedFirestoreIfEmpty(user: User): Promise<boolean> {
       heroImage: '/src/assets/images/barber_studio_hero_1795460941942.jpg',
       ownerUid: null,
       ownerEmail: null,
+      ownerAuthorized: false,
+      licenseType: 'trial',
+      trialEndsAt,
+      lifetimePaidAmount: 0,
+      requestedLicenseType: null,
+      requestedPlan: null,
+      requestedAt: null,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -481,8 +572,12 @@ export async function registerClientViaQr(
   }
 ): Promise<AuthSession> {
   const unit = await getUnitById(unitId);
-  if (!unit || unit.status !== 'active') {
-    throw new Error('Barbearia do QR Code não está ativa no momento.');
+  if (!unit || !isUnitOperational(unit)) {
+    throw new Error(
+      unit && isUnitTrialExpired(unit)
+        ? 'O período de teste grátis de 20 dias desta barbearia foi encerrado. Aguarde a ativação da licença.'
+        : 'Barbearia do QR Code não está ativa no momento.'
+    );
   }
 
   const cleanName = input.name.trim().slice(0, 80);
@@ -618,12 +713,12 @@ export async function loginExistingClient(
   }
 
   const profile = profileSnap.data() as UserProfileDoc;
-  const activeUnits = await listPublicUnits();
+  const activeUnits = (await listPublicUnits()).filter((u) => isUnitOperational(u));
 
   if (preferredUnitId) {
     const unit = activeUnits.find((u) => u.id === preferredUnitId);
     if (!unit) {
-      throw new Error('Barbearia não encontrada ou suspensa.');
+      throw new Error('Barbearia indisponível, suspensa ou com período de teste encerrado.');
     }
 
     const loyaltyRef = doc(db, `units/${unit.id}/loyalty`, user.uid);
@@ -716,8 +811,12 @@ export async function loginExistingClient(
 // ============================================================================
 export async function loadClientPortalData(unitId: string, uid: string) {
   const unit = await getUnitById(unitId);
-  if (!unit || unit.status !== 'active') {
-    throw new Error('Barbearia indisponível.');
+  if (!unit || !isUnitOperational(unit)) {
+    throw new Error(
+      unit && isUnitTrialExpired(unit)
+        ? 'O período de teste grátis de 20 dias desta barbearia expirou e o portal aguarda ativação do Aluguel ou Compra Vitalícia.'
+        : 'Barbearia indisponível.'
+    );
   }
 
   const [servicesSnap, barbersSnap, promosSnap, loyaltySnap, aptsSnap] = await Promise.all([
@@ -778,7 +877,13 @@ export async function bookClientAppointment(params: {
   redeemFreeCut: boolean;
 }) {
   const unit = await getUnitById(params.unitId);
-  if (!unit || unit.status !== 'active') throw new Error('Barbearia indisponível.');
+  if (!unit || !isUnitOperational(unit)) {
+    throw new Error(
+      unit && isUnitTrialExpired(unit)
+        ? 'O período de teste de 20 dias desta barbearia expirou.'
+        : 'Barbearia indisponível.'
+    );
+  }
 
   const srvSnap = await getDoc(doc(db, `units/${params.unitId}/services`, params.serviceId));
   if (!srvSnap.exists() || !srvSnap.data().active) throw new Error('Serviço não encontrado.');
@@ -908,6 +1013,30 @@ export async function cancelClientAppointment(unitId: string, appointmentId: str
   }
 }
 
+export async function findUnitsByOwnerEmail(rawEmail: string): Promise<PublicBarbershopUnit[]> {
+  const normalized = rawEmail.trim().toLowerCase();
+  if (!normalized || !normalized.includes('@') || normalized.length < 5) {
+    return [];
+  }
+  try {
+    const hash = await sha256Email(normalized);
+    const indexSnap = await getDoc(doc(db, 'unitEmailIndex', hash));
+    if (!indexSnap.exists()) return [];
+    const rawIds = indexSnap.data().unitIds;
+    if (!Array.isArray(rawIds)) return [];
+    const slugs = rawIds
+      .filter((id): id is string => typeof id === 'string' && id.length >= 3)
+      .slice(0, 20);
+    const fetched = await Promise.all(slugs.map((id) => getUnitById(id).catch(() => null)));
+    return fetched.filter((u): u is AdminBarbershopUnit => u !== null);
+  } catch (error) {
+    if (isPermissionError(error)) {
+      handleFirestoreError(error, OperationType.GET, 'unitEmailIndex');
+    }
+    return [];
+  }
+}
+
 // ============================================================================
 // BARBER OWNER PANEL AUTH, QUERIES & MUTATIONS
 // ============================================================================
@@ -924,19 +1053,35 @@ export async function authenticateBarbershopOwner(
     throw new Error('Esta unidade está suspensa pelo Super Admin.');
   }
 
+  await user.reload().catch(() => undefined);
+  const currentAuthUser = auth.currentUser;
   const userEmail = (user.email ?? '').trim().toLowerCase();
-  if (!userEmail) {
-    throw new Error('Conta Google sem e-mail verificado.');
+  const currentAuthEmail = (currentAuthUser?.email ?? '').trim().toLowerCase();
+
+  if (
+    !user.emailVerified ||
+    !userEmail ||
+    !currentAuthUser ||
+    currentAuthUser.uid !== user.uid ||
+    currentAuthEmail !== userEmail
+  ) {
+    throw new Error('Conta Google sem e-mail verificado salvo no Firebase Authentication.');
   }
 
   if (!adminUser) {
+    if (!unit.ownerAuthorized) {
+      throw new Error(
+        `Acesso bloqueado: o Admin Geral ainda não cadastrou um e-mail autorizado para "${unit.name}".`
+      );
+    }
+
     let accessSnap;
     try {
       accessSnap = await getDoc(doc(db, 'unitAccess', unit.id));
     } catch (error) {
       if (isPermissionError(error)) {
         throw new Error(
-          `Acesso bloqueado: o e-mail ${userEmail} não foi cadastrado pelo Super Admin para gerenciar "${unit.name}".`
+          `Acesso bloqueado: o e-mail ${userEmail} não foi cadastrado pelo Admin Geral para gerenciar "${unit.name}".`
         );
       }
       throw error;
@@ -944,7 +1089,7 @@ export async function authenticateBarbershopOwner(
 
     if (!accessSnap.exists()) {
       throw new Error(
-        `Acesso bloqueado: o Super Admin ainda não cadastrou um e-mail de proprietário para "${unit.name}".`
+        `Acesso bloqueado: o Admin Geral ainda não cadastrou um e-mail de proprietário para "${unit.name}".`
       );
     }
 
@@ -954,13 +1099,13 @@ export async function authenticateBarbershopOwner(
 
     if (!authorizedEmail || authorizedEmail !== userEmail) {
       throw new Error(
-        `Acesso bloqueado: o e-mail ${userEmail} não está autorizado pelo Super Admin para esta unidade.`
+        `Acesso bloqueado: o e-mail ${userEmail} não está autorizado pelo Admin Geral para esta unidade.`
       );
     }
 
     if (unit.ownerUid && unit.ownerUid !== user.uid) {
       throw new Error(
-        'Esta unidade possui outro vínculo ativo. Solicite ao Super Admin a atualização do proprietário.'
+        'Esta unidade possui outro vínculo ativo. Solicite ao Admin Geral a atualização do proprietário.'
       );
     }
 
@@ -978,23 +1123,25 @@ export async function authenticateBarbershopOwner(
         await claimBatch.commit();
 
         // Sync active catalog items seeded before owner claim so toggling them keeps them visible
-        const [srvSnap, brbSnap, prmSnap] = await Promise.all([
-          getDocs(query(collection(db, `units/${unit.id}/services`), where('active', '==', true))),
-          getDocs(query(collection(db, `units/${unit.id}/barbers`), where('active', '==', true))),
-          getDocs(query(collection(db, `units/${unit.id}/promotions`), where('active', '==', true))),
-        ]);
-        const syncBatch = writeBatch(db);
-        let syncCount = 0;
-        for (const snap of [srvSnap, brbSnap, prmSnap]) {
-          for (const d of snap.docs) {
-            if (d.data().unitOwnerUid !== user.uid) {
-              syncBatch.update(d.ref, { unitOwnerUid: user.uid, updatedAt: serverTimestamp() });
-              syncCount += 1;
+        if (isUnitOperational(unit)) {
+          const [srvSnap, brbSnap, prmSnap] = await Promise.all([
+            getDocs(query(collection(db, `units/${unit.id}/services`), where('active', '==', true))),
+            getDocs(query(collection(db, `units/${unit.id}/barbers`), where('active', '==', true))),
+            getDocs(query(collection(db, `units/${unit.id}/promotions`), where('active', '==', true))),
+          ]);
+          const syncBatch = writeBatch(db);
+          let syncCount = 0;
+          for (const snap of [srvSnap, brbSnap, prmSnap]) {
+            for (const d of snap.docs) {
+              if (d.data().unitOwnerUid !== user.uid) {
+                syncBatch.update(d.ref, { unitOwnerUid: user.uid, updatedAt: serverTimestamp() });
+                syncCount += 1;
+              }
             }
           }
-        }
-        if (syncCount > 0) {
-          await syncBatch.commit();
+          if (syncCount > 0) {
+            await syncBatch.commit();
+          }
         }
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `units/${unit.id}`);
@@ -1017,6 +1164,63 @@ export async function loadBarberDashboardData(unitId: string, uid: string, userE
   if (!unit) throw new Error('Barbearia não encontrada.');
 
   const admin = isAdminEmail(userEmail);
+  if (!admin) {
+    const currentAuthUser = auth.currentUser;
+    const normalizedEmail = userEmail.trim().toLowerCase();
+    const currentAuthEmail = (currentAuthUser?.email ?? '').trim().toLowerCase();
+    if (
+      !currentAuthUser ||
+      currentAuthUser.uid !== uid ||
+      !currentAuthUser.emailVerified ||
+      !normalizedEmail ||
+      currentAuthEmail !== normalizedEmail
+    ) {
+      throw new Error('Acesso bloqueado: sessão inválida no Firebase Authentication.');
+    }
+
+    let accessSnap;
+    try {
+      accessSnap = await getDoc(doc(db, 'unitAccess', unitId));
+    } catch (error) {
+      if (isPermissionError(error)) {
+        throw new Error(
+          'Acesso bloqueado: autorização revogada ou e-mail não cadastrado pelo Admin Geral.'
+        );
+      }
+      throw error;
+    }
+
+    if (!accessSnap.exists()) {
+      throw new Error(
+        'Acesso bloqueado: autorização revogada ou e-mail não cadastrado pelo Admin Geral.'
+      );
+    }
+
+    const accessData = accessSnap.data();
+    const authorizedEmail = String(accessData.ownerEmail ?? '').trim().toLowerCase();
+    const accessOwnerUid = typeof accessData.ownerUid === 'string' ? accessData.ownerUid : null;
+    if (
+      !authorizedEmail ||
+      authorizedEmail !== normalizedEmail ||
+      unit.ownerUid !== uid ||
+      accessOwnerUid !== uid
+    ) {
+      throw new Error(
+        'Acesso bloqueado: seu e-mail não está mais autorizado pelo Admin Geral para esta unidade.'
+      );
+    }
+  }
+
+  if (isUnitTrialExpired(unit)) {
+    return {
+      unit,
+      services: [],
+      barbers: [],
+      promotions: [],
+      appointments: [],
+      loyalty: [],
+    };
+  }
 
   // Sync any unclaimed subcollection items if owner just claimed or admin opens
   const servicesQ = admin
@@ -1465,6 +1669,23 @@ export async function updateUnitConfigAsOwner(
   }
 }
 
+export async function requestUnitLicenseAsOwner(
+  unitId: string,
+  licenseType: 'rental' | 'lifetime',
+  plan?: SaaSPlan
+) {
+  try {
+    await updateDoc(doc(db, 'units', unitId), {
+      requestedLicenseType: licenseType,
+      requestedPlan: licenseType === 'rental' ? plan ?? 'Pro' : null,
+      requestedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `units/${unitId}`);
+  }
+}
+
 // ============================================================================
 // SUPER ADMIN SAAS CONSOLE
 // ============================================================================
@@ -1475,13 +1696,14 @@ export async function loadAdminOverviewData(user: User) {
 
   await seedFirestoreIfEmpty(user);
 
-  const [unitsSnap, accessSnap] = await Promise.all([
+  const [unitsSnap, accessSnap, emailIndexSnap] = await Promise.all([
     getDocs(collection(db, 'units')).catch((e) =>
       handleFirestoreError(e, OperationType.LIST, 'units')
     ),
     getDocs(collection(db, 'unitAccess')).catch((e) =>
       handleFirestoreError(e, OperationType.LIST, 'unitAccess')
     ),
+    getDocs(collection(db, 'unitEmailIndex')).catch(() => null),
   ]);
 
   const accessByUnit = new Map<string, { ownerEmail: string | null; ownerUid: string | null }>();
@@ -1493,14 +1715,84 @@ export async function loadAdminOverviewData(user: User) {
     });
   }
 
+  const syncBatch = writeBatch(db);
+  let syncUpdates = 0;
   const unitsList = unitsSnap.docs.map((d) => {
-    const mapped = mapUnitDoc(d.id, d.data());
+    const raw = d.data();
+    const mapped = mapUnitDoc(d.id, raw);
     const access = accessByUnit.get(d.id);
+    const authorized = Boolean(access?.ownerEmail);
+    if (raw.ownerAuthorized !== authorized) {
+      syncBatch.update(d.ref, {
+        ownerAuthorized: authorized,
+        updatedAt: serverTimestamp(),
+      });
+      syncUpdates += 1;
+    }
     return {
       ...mapped,
       ownerEmail: access?.ownerEmail ?? mapped.ownerEmail ?? null,
+      ownerAuthorized: authorized,
     };
   });
+
+  if (emailIndexSnap) {
+    const expectedByHash = new Map<string, string[]>();
+    for (const [uId, access] of accessByUnit.entries()) {
+      const cleanEmail = (access.ownerEmail ?? '').trim().toLowerCase();
+      if (!cleanEmail) continue;
+      const hash = await sha256Email(cleanEmail);
+      const list = expectedByHash.get(hash) ?? [];
+      if (!list.includes(uId) && list.length < 20) {
+        list.push(uId);
+        expectedByHash.set(hash, list);
+      }
+    }
+
+    const existingByHash = new Map<string, string[]>();
+    for (const d of emailIndexSnap.docs) {
+      const rawIds = d.data().unitIds;
+      const cleanIds = Array.isArray(rawIds)
+        ? rawIds.filter((id): id is string => typeof id === 'string')
+        : [];
+      if (!expectedByHash.has(d.id)) {
+        syncBatch.delete(d.ref);
+        syncUpdates += 1;
+      } else {
+        existingByHash.set(d.id, cleanIds);
+      }
+    }
+
+    for (const [hash, expectedIds] of expectedByHash.entries()) {
+      const sortedExpected = [...expectedIds].sort();
+      const existingIds = existingByHash.get(hash);
+      if (!existingIds) {
+        syncBatch.set(doc(db, 'unitEmailIndex', hash), {
+          emailHash: hash,
+          unitIds: sortedExpected,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        syncUpdates += 1;
+      } else {
+        const sortedExisting = [...existingIds].sort();
+        const same =
+          sortedExpected.length === sortedExisting.length &&
+          sortedExpected.every((val, idx) => val === sortedExisting[idx]);
+        if (!same) {
+          syncBatch.update(doc(db, 'unitEmailIndex', hash), {
+            unitIds: sortedExpected,
+            updatedAt: serverTimestamp(),
+          });
+          syncUpdates += 1;
+        }
+      }
+    }
+  }
+
+  if (syncUpdates > 0) {
+    await syncBatch.commit().catch(() => undefined);
+  }
 
   const enriched = await Promise.all(
     unitsList.map(async (u) => {
@@ -1517,8 +1809,12 @@ export async function loadAdminOverviewData(user: User) {
     })
   );
 
-  const activeUnits = enriched.filter((u) => u.status === 'active');
-  const mrr = activeUnits.reduce((sum, u) => sum + u.monthlyFee, 0);
+  const activeUnits = enriched.filter((u) => isUnitOperational(u));
+  const expiredTrialUnits = enriched.filter((u) => u.status === 'active' && isUnitTrialExpired(u)).length;
+  const mrr = activeUnits
+    .filter((u) => u.licenseType === 'rental')
+    .reduce((sum, u) => sum + u.monthlyFee, 0);
+  const lifetimeRevenue = enriched.reduce((sum, u) => sum + (u.lifetimePaidAmount ?? 0), 0);
   const totalAppointments = enriched.reduce((sum, u) => sum + u.appointmentsCount, 0);
   const platformGmv = enriched.reduce((sum, u) => sum + u.completedRevenue, 0);
 
@@ -1527,7 +1823,9 @@ export async function loadAdminOverviewData(user: User) {
     metrics: {
       totalUnits: enriched.length,
       activeUnits: activeUnits.length,
+      expiredTrialUnits,
       mrr,
+      lifetimeRevenue,
       totalAppointments,
       platformGmv,
     },
@@ -1541,6 +1839,7 @@ export async function createUnitAsAdmin(input: {
   address: string;
   phone: string;
   plan: SaaSPlan;
+  licenseType?: LicenseType;
   ownerEmail?: string;
 }) {
   const slug = input.id.trim().toLowerCase();
@@ -1558,6 +1857,8 @@ export async function createUnitAsAdmin(input: {
 
   const plan: SaaSPlan =
     input.plan === 'Enterprise' || input.plan === 'Pro' ? input.plan : 'Starter';
+  const licenseType: LicenseType =
+    input.licenseType === 'rental' || input.licenseType === 'lifetime' ? input.licenseType : 'trial';
 
   const batch = writeBatch(db);
   batch.set(doc(db, 'units', slug), {
@@ -1567,7 +1868,7 @@ export async function createUnitAsAdmin(input: {
     address: (input.address.trim() || 'Endereço a configurar').slice(0, 140),
     phone: (input.phone.trim() || '(00) 00000-0000').slice(0, 24),
     plan,
-    monthlyFee: planMonthlyFee(plan),
+    monthlyFee: licenseType === 'lifetime' ? 0 : planMonthlyFee(plan),
     status: 'active',
     loyaltyTarget: 10,
     openHour: '09:00',
@@ -1576,6 +1877,14 @@ export async function createUnitAsAdmin(input: {
     heroImage: '/src/assets/images/barber_studio_hero_1795460941942.jpg',
     ownerUid: null,
     ownerEmail: null,
+    ownerAuthorized: Boolean(cleanOwnerEmail),
+    licenseType,
+    trialEndsAt:
+      licenseType === 'trial' ? Timestamp.fromMillis(Date.now() + TRIAL_DAYS * 86_400_000) : null,
+    lifetimePaidAmount: licenseType === 'lifetime' ? LIFETIME_PRICE_BRL : 0,
+    requestedLicenseType: null,
+    requestedPlan: null,
+    requestedAt: null,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
@@ -1588,6 +1897,28 @@ export async function createUnitAsAdmin(input: {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+
+    const emailHash = await sha256Email(cleanOwnerEmail);
+    const indexRef = doc(db, 'unitEmailIndex', emailHash);
+    const indexSnap = await getDoc(indexRef);
+    if (indexSnap.exists()) {
+      const rawUnitIds: unknown[] = Array.isArray(indexSnap.data().unitIds)
+        ? (indexSnap.data().unitIds as unknown[])
+        : [];
+      const currentIds = rawUnitIds.filter((id: unknown): id is string => typeof id === 'string');
+      const nextIds = Array.from(new Set([...currentIds, slug])).slice(0, 20);
+      batch.update(indexRef, {
+        unitIds: nextIds,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(indexRef, {
+        emailHash,
+        unitIds: [slug],
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
   }
 
   const srvId = randomId('srv');
@@ -1636,13 +1967,38 @@ export async function setUnitOwnerEmailAsAdmin(unitId: string, rawEmail: string 
 
   try {
     const accessSnap = await getDoc(accessRef);
+    const oldEmail = accessSnap.exists()
+      ? String(accessSnap.data().ownerEmail ?? '').trim().toLowerCase()
+      : '';
     const batch = writeBatch(db);
 
     batch.update(unitRef, {
       ownerUid: null,
       ownerEmail: null,
+      ownerAuthorized: Boolean(cleanEmail),
       updatedAt: serverTimestamp(),
     });
+
+    if (oldEmail && oldEmail !== cleanEmail) {
+      const oldHash = await sha256Email(oldEmail);
+      const oldIndexRef = doc(db, 'unitEmailIndex', oldHash);
+      const oldIndexSnap = await getDoc(oldIndexRef);
+      if (oldIndexSnap.exists()) {
+        const rawOldIds: unknown[] = Array.isArray(oldIndexSnap.data().unitIds)
+          ? (oldIndexSnap.data().unitIds as unknown[])
+          : [];
+        const currentIds = rawOldIds.filter((id: unknown): id is string => typeof id === 'string');
+        const remainingIds = currentIds.filter((id: string) => id !== unitId);
+        if (remainingIds.length === 0) {
+          batch.delete(oldIndexRef);
+        } else {
+          batch.update(oldIndexRef, {
+            unitIds: remainingIds,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    }
 
     if (cleanEmail) {
       if (accessSnap.exists()) {
@@ -1660,11 +2016,58 @@ export async function setUnitOwnerEmailAsAdmin(unitId: string, rawEmail: string 
           updatedAt: serverTimestamp(),
         });
       }
+
+      const newHash = await sha256Email(cleanEmail);
+      const newIndexRef = doc(db, 'unitEmailIndex', newHash);
+      const newIndexSnap = await getDoc(newIndexRef);
+      if (newIndexSnap.exists()) {
+        const rawNewIds: unknown[] = Array.isArray(newIndexSnap.data().unitIds)
+          ? (newIndexSnap.data().unitIds as unknown[])
+          : [];
+        const currentIds = rawNewIds.filter((id: unknown): id is string => typeof id === 'string');
+        const nextIds = Array.from(new Set([...currentIds, unitId])).slice(0, 20);
+        batch.update(newIndexRef, {
+          unitIds: nextIds,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(newIndexRef, {
+          emailHash: newHash,
+          unitIds: [unitId],
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
     } else if (accessSnap.exists()) {
       batch.delete(accessRef);
     }
 
     await batch.commit();
+
+    // Clear unitOwnerUid on all subcollections so any previous owner immediately loses list access
+    const subcols = ['services', 'barbers', 'promotions', 'appointments', 'loyalty', 'occupiedSlots'];
+    const subSnaps = await Promise.all(
+      subcols.map((sub) => getDocs(collection(db, `units/${unitId}/${sub}`)))
+    );
+    const refsToClear: Array<ReturnType<typeof doc>> = [];
+    for (const snap of subSnaps) {
+      for (const d of snap.docs) {
+        if (d.data().unitOwnerUid != null) {
+          refsToClear.push(d.ref);
+        }
+      }
+    }
+
+    for (let i = 0; i < refsToClear.length; i += 450) {
+      const chunkBatch = writeBatch(db);
+      for (const ref of refsToClear.slice(i, i + 450)) {
+        chunkBatch.update(ref, {
+          unitOwnerUid: null,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await chunkBatch.commit();
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `unitAccess/${unitId}`);
   }
@@ -1672,8 +2075,20 @@ export async function setUnitOwnerEmailAsAdmin(unitId: string, rawEmail: string 
 
 export async function updateUnitAsAdmin(
   unitId: string,
-  patch: { status?: UnitStatus; plan?: SaaSPlan }
+  patch: {
+    status?: UnitStatus;
+    plan?: SaaSPlan;
+    licenseAction?: 'activate_rental' | 'activate_lifetime' | 'start_trial' | 'expire_trial_now';
+  }
 ) {
+  const unit = await getUnitById(unitId);
+  if (!unit) throw new Error('Barbearia não encontrada.');
+
+  const effectivePlan =
+    patch.plan === 'Starter' || patch.plan === 'Pro' || patch.plan === 'Enterprise'
+      ? patch.plan
+      : unit.plan;
+
   const payload: Record<string, unknown> = {
     updatedAt: serverTimestamp(),
   };
@@ -1682,8 +2097,42 @@ export async function updateUnitAsAdmin(
   }
   if (patch.plan === 'Starter' || patch.plan === 'Pro' || patch.plan === 'Enterprise') {
     payload.plan = patch.plan;
-    payload.monthlyFee = planMonthlyFee(patch.plan);
+    if (patch.licenseAction !== 'activate_lifetime' && unit.licenseType !== 'lifetime') {
+      payload.monthlyFee = planMonthlyFee(patch.plan);
+    }
   }
+
+  if (patch.licenseAction === 'activate_rental') {
+    payload.licenseType = 'rental';
+    payload.trialEndsAt = null;
+    payload.monthlyFee = planMonthlyFee(effectivePlan);
+    payload.status = 'active';
+    payload.requestedLicenseType = null;
+    payload.requestedPlan = null;
+    payload.requestedAt = null;
+  } else if (patch.licenseAction === 'activate_lifetime') {
+    payload.licenseType = 'lifetime';
+    payload.trialEndsAt = null;
+    payload.monthlyFee = 0;
+    payload.lifetimePaidAmount = LIFETIME_PRICE_BRL;
+    payload.status = 'active';
+    payload.requestedLicenseType = null;
+    payload.requestedPlan = null;
+    payload.requestedAt = null;
+  } else if (patch.licenseAction === 'start_trial') {
+    payload.licenseType = 'trial';
+    payload.trialEndsAt = Timestamp.fromMillis(Date.now() + TRIAL_DAYS * 86_400_000);
+    payload.monthlyFee = planMonthlyFee(effectivePlan);
+    payload.status = 'active';
+    payload.requestedLicenseType = null;
+    payload.requestedPlan = null;
+    payload.requestedAt = null;
+  } else if (patch.licenseAction === 'expire_trial_now') {
+    payload.licenseType = 'trial';
+    payload.trialEndsAt = Timestamp.fromMillis(Date.now() - 60_000);
+    payload.monthlyFee = planMonthlyFee(effectivePlan);
+  }
+
   try {
     await updateDoc(doc(db, 'units', unitId), payload);
   } catch (error) {
@@ -1702,6 +2151,27 @@ export async function deleteUnitAsAdmin(unitId: string) {
     }
     const accessSnap = await getDoc(doc(db, 'unitAccess', unitId));
     if (accessSnap.exists()) {
+      const oldEmail = String(accessSnap.data().ownerEmail ?? '').trim().toLowerCase();
+      if (oldEmail) {
+        const oldHash = await sha256Email(oldEmail);
+        const oldIndexRef = doc(db, 'unitEmailIndex', oldHash);
+        const oldIndexSnap = await getDoc(oldIndexRef);
+        if (oldIndexSnap.exists()) {
+          const rawOldIds: unknown[] = Array.isArray(oldIndexSnap.data().unitIds)
+            ? (oldIndexSnap.data().unitIds as unknown[])
+            : [];
+          const currentIds = rawOldIds.filter((id: unknown): id is string => typeof id === 'string');
+          const remainingIds = currentIds.filter((id: string) => id !== unitId);
+          if (remainingIds.length === 0) {
+            await deleteDoc(oldIndexRef);
+          } else {
+            await updateDoc(oldIndexRef, {
+              unitIds: remainingIds,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      }
       await deleteDoc(accessSnap.ref);
     }
     await deleteDoc(doc(db, 'units', unitId));

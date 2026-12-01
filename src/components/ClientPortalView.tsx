@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Award, Calendar, CheckCircle2, Clock, Gift, LogOut, MapPin, Megaphone, Phone, XCircle } from 'lucide-react';
+import { Award, Calendar, CheckCircle2, Clock, Gift, Lock, LogOut, MapPin, Megaphone, Phone, XCircle } from 'lucide-react';
 import {
   bookClientAppointment,
   cancelClientAppointment,
+  isUnitTrialExpired,
   listOccupiedSlots,
   loadClientPortalData,
 } from '../lib/firestoreRepo';
@@ -189,8 +190,31 @@ export function ClientPortalView({ session, onLogout, onNotify }: ClientPortalVi
 
   if (loading || !data) {
     return (
-      <div className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-6">
-        <p className="text-sm text-zinc-400">Carregando portal de agendamento...</p>
+      <div className="min-h-screen text-zinc-100 flex items-center justify-center p-6">
+        <p className="text-sm text-zinc-300">Carregando portal de agendamento...</p>
+      </div>
+    );
+  }
+
+  if (isUnitTrialExpired(data.unit)) {
+    return (
+      <div className="min-h-screen text-zinc-100 flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-zinc-900/85 backdrop-blur-md border border-zinc-800 rounded-xl p-6 text-center space-y-4">
+          <div className="w-12 h-12 rounded-xl bg-red-500/10 border border-red-500/30 flex items-center justify-center text-red-400 mx-auto">
+            <Lock className="w-6 h-6" />
+          </div>
+          <h1 className="text-lg font-bold text-white">{data.unit.name}</h1>
+          <p className="text-xs text-zinc-300 leading-relaxed">
+            O período de teste grátis de 20 dias desta barbearia foi encerrado e os agendamentos estão temporariamente bloqueados aguardando a liberação da licença.
+          </p>
+          <button
+            type="button"
+            onClick={onLogout}
+            className="w-full py-2.5 px-4 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-semibold cursor-pointer"
+          >
+            Voltar ao Início
+          </button>
+        </div>
       </div>
     );
   }
@@ -198,8 +222,8 @@ export function ClientPortalView({ session, onLogout, onNotify }: ClientPortalVi
   const loyaltyPct = Math.min(100, Math.round((data.loyalty.points / data.unit.loyaltyTarget) * 100));
 
   return (
-    <div className="min-h-screen flex flex-col bg-zinc-950 text-zinc-100">
-      <header className="sticky top-0 z-30 border-b border-zinc-800 bg-zinc-950/90 backdrop-blur">
+    <div className="min-h-screen flex flex-col text-zinc-100">
+      <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-zinc-950/80 backdrop-blur-md">
         <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
           <span className="text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0">
             Hub<span className="text-amber-500">Barber</span>
@@ -233,7 +257,7 @@ export function ClientPortalView({ session, onLogout, onNotify }: ClientPortalVi
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         <div className="lg:col-span-8 space-y-8">
-          <section className="bg-zinc-900/70 border border-zinc-800 rounded-xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <section className="bg-zinc-900/80 backdrop-blur-sm border border-zinc-800 rounded-xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
               <p className="text-xs text-zinc-400">
                 Olá, <span className="text-zinc-200 font-medium">{session.clientName}</span> · {formatPhoneDisplay(session.clientPhone ?? '')}
@@ -312,7 +336,7 @@ export function ClientPortalView({ session, onLogout, onNotify }: ClientPortalVi
                 Nenhum serviço disponível nesta categoria.
               </div>
             ) : (
-              <div className="border border-zinc-800 rounded-xl divide-y divide-zinc-800 bg-zinc-900/50 overflow-hidden">
+              <div className="border border-zinc-800 rounded-xl divide-y divide-zinc-800 bg-zinc-900/75 backdrop-blur-sm overflow-hidden">
                 {filteredServices.map((srv) => {
                   const selected = srv.id === selectedServiceId;
                   return (
@@ -483,7 +507,7 @@ export function ClientPortalView({ session, onLogout, onNotify }: ClientPortalVi
 
         {/* RIGHT COLUMN */}
         <aside className="lg:col-span-4 space-y-6 lg:sticky lg:top-24">
-          <div className="bg-zinc-900/80 border border-zinc-800 rounded-xl p-5 space-y-4">
+          <div className="bg-zinc-900/85 backdrop-blur-sm border border-zinc-800 rounded-xl p-5 space-y-4">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <Award className="w-5 h-5 text-amber-400" />
@@ -539,7 +563,7 @@ export function ClientPortalView({ session, onLogout, onNotify }: ClientPortalVi
             )}
           </div>
 
-          <form onSubmit={handleBookAppointment} className="bg-zinc-900/80 border border-zinc-800 rounded-xl p-5 space-y-4">
+          <form onSubmit={handleBookAppointment} className="bg-zinc-900/85 backdrop-blur-sm border border-zinc-800 rounded-xl p-5 space-y-4">
             <h2 className="text-sm font-semibold text-white">Resumo do Agendamento</h2>
 
             <div className="space-y-2.5 text-xs border-y border-zinc-800 py-3.5">
@@ -578,7 +602,7 @@ export function ClientPortalView({ session, onLogout, onNotify }: ClientPortalVi
             </button>
           </form>
 
-          <section id="meus-agendamentos" className="bg-zinc-900/60 border border-zinc-800 rounded-xl p-5 space-y-3.5">
+          <section id="meus-agendamentos" className="bg-zinc-900/80 backdrop-blur-sm border border-zinc-800 rounded-xl p-5 space-y-3.5">
             <h2 className="text-sm font-semibold text-white">Meus Horários</h2>
 
             {data.appointments.length === 0 ? (

@@ -124,6 +124,7 @@ const clientAccounts = new Map<string, ClientAccount>();
 
 function seedInitialData(): void {
   const nowIso = new Date().toISOString();
+  const trialEndsIso = new Date(Date.now() + 20 * 86_400_000).toISOString();
   const today = todayDateStr();
 
   const initialUnits: InternalBarbershopUnit[] = [
@@ -141,6 +142,9 @@ function seedInitialData(): void {
       closeHour: '20:00',
       slotIntervalMinutes: 30,
       heroImage: '/src/assets/images/barber_studio_hero_1795460941942.jpg',
+      licenseType: 'trial',
+      trialEndsAt: trialEndsIso,
+      lifetimePaidAmount: 0,
       passcodeHash: null,
       createdAt: nowIso,
     },
@@ -158,6 +162,9 @@ function seedInitialData(): void {
       closeHour: '21:00',
       slotIntervalMinutes: 30,
       heroImage: '/src/assets/images/barber_studio_hero_1795460941942.jpg',
+      licenseType: 'trial',
+      trialEndsAt: trialEndsIso,
+      lifetimePaidAmount: 0,
       passcodeHash: null,
       createdAt: nowIso,
     },
@@ -175,6 +182,9 @@ function seedInitialData(): void {
       closeHour: '19:30',
       slotIntervalMinutes: 30,
       heroImage: '/src/assets/images/barber_studio_hero_1795460941942.jpg',
+      licenseType: 'trial',
+      trialEndsAt: trialEndsIso,
+      lifetimePaidAmount: 0,
       passcodeHash: null,
       createdAt: nowIso,
     },
@@ -445,6 +455,9 @@ function toPublicUnit(unit: InternalBarbershopUnit): PublicBarbershopUnit {
     closeHour: unit.closeHour,
     slotIntervalMinutes: unit.slotIntervalMinutes,
     heroImage: unit.heroImage,
+    licenseType: unit.licenseType,
+    trialEndsAt: unit.trialEndsAt,
+    lifetimePaidAmount: unit.lifetimePaidAmount,
   };
 }
 
@@ -1526,6 +1539,9 @@ app.post('/api/admin/units', requireRole('superadmin'), (req, res) => {
     closeHour: '20:00',
     slotIntervalMinutes: 30,
     heroImage: '/src/assets/images/barber_studio_hero_1795460941942.jpg',
+    licenseType: 'trial',
+    trialEndsAt: new Date(Date.now() + 20 * 86_400_000).toISOString(),
+    lifetimePaidAmount: 0,
     passcodeHash,
     createdAt: new Date().toISOString(),
   };

@@ -159,6 +159,33 @@
           "type": "string",
           "maxLength": 120
         },
+        "ownerAuthorized": {
+          "type": "boolean",
+          "description": "Indica sem expor PII se existe e-mail de proprietário cadastrado pelo Super Admin."
+        },
+        "licenseType": {
+          "type": "string",
+          "enum": ["trial", "rental", "lifetime"]
+        },
+        "trialEndsAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lifetimePaidAmount": {
+          "type": "number"
+        },
+        "requestedLicenseType": {
+          "type": "string",
+          "enum": ["rental", "lifetime"]
+        },
+        "requestedPlan": {
+          "type": "string",
+          "enum": ["Starter", "Pro", "Enterprise"]
+        },
+        "requestedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -656,6 +683,32 @@
         }
       },
       "required": ["unitId", "ownerEmail", "createdAt", "updatedAt"]
+    },
+    "UnitEmailIndex": {
+      "title": "UnitEmailIndex",
+      "description": "Índice sem PII (hash SHA-256 do e-mail) para busca automática da barbearia no login.",
+      "type": "object",
+      "properties": {
+        "emailHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "unitIds": {
+          "type": "array",
+          "description": "Lista limitada (máximo 20) de slugs das barbearias vinculadas a este e-mail."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["emailHash", "unitIds", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -670,6 +723,10 @@
     "/unitAccess/{unitId}": {
       "schema": { "$ref": "#/entities/UnitAccess" },
       "description": "E-mail Google autorizado pelo Super Admin para gerenciar cada barbearia."
+    },
+    "/unitEmailIndex/{emailHash}": {
+      "schema": { "$ref": "#/entities/UnitEmailIndex" },
+      "description": "Índice por hash SHA-256 para localizar automaticamente a barbearia pelo e-mail sem expor PII."
     },
     "/units/{unitId}": {
       "schema": { "$ref": "#/entities/BarbershopUnit" },
